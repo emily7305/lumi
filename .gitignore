@@ -1,0 +1,19 @@
+# Your own data: chats, characters, pictures, training, sessions and logs never go into git.
+studio_data.json
+data/
+outputs/
+training/
+code_sessions/
+logs/
+models/
+tools/
+
+# Python and editor leftovers
+__pycache__/
+*.pyc
+*.tmp
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
