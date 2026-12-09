@@ -234,6 +234,13 @@ function suggestTrigger() {
 $('#trSuggest').onclick = () => { $('#trTrigger').value = suggestTrigger(); };
 $('#trKind').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { proj.meta.kind = b.dataset.k; renderStep1(); } };
 $('#trFamily').onclick = e => { const b = e.target.closest('[data-f]'); if (b && !b.disabled) { proj.meta.family = b.dataset.f; renderStep1(); } };
+// Base checkpoints come from ComfyUI: refill the list whenever ComfyUI's lists reload, keeping the one picked.
+window.comfyListsChanged = () => {
+  if (!proj || $('#trModelBox').hidden) return;
+  const cur = $('#trModel').value;
+  renderStep1();
+  if (cur && comfy.ckpts.includes(cur)) $('#trModel').value = cur;
+};
 function renderStep1() {
   const m = proj.meta;
   $$('#trKind button').forEach(b => b.classList.toggle('sel', b.dataset.k === m.kind));

@@ -629,11 +629,13 @@ async function refreshStatus(first) {
   // ComfyUI
   try {
     const s = await api('/comfy/system_stats');
+    const wasOnline = svcState.comfy === 'online';
     $('#dotComfy').className = 'dot ok'; svcState.comfy = 'online';
     const d = (s.devices || [])[0];
     $('#comfyInfo').textContent = '· online';
     showVram(d);
-    if (first || !comfy.ckpts.length) await loadComfyInfo();
+    // Also right after ComfyUI comes online: lists read while it was still starting can be missing models.
+    if (first || !wasOnline || !comfy.ckpts.length) await loadComfyInfo();
   } catch {
     $('#dotComfy').className = 'dot bad';
     showVram(null);
@@ -717,6 +719,20 @@ document.addEventListener('click', async e => {
   try { await api('/api/services/start', { json: { name: b.dataset.start } }); } catch (err) { toastError(`Couldn't start ${b.dataset.start === 'comfy' ? 'ComfyUI' : 'Ollama'}`, err); }
   setTimeout(() => refreshStatus(true), 1500);
 });
+// Check again, beside every model list: asks Ollama and ComfyUI again and refills all the lists, for when a list was
+// filled before a service had finished starting.
+document.addEventListener('click', async e => {
+  const b = e.target.closest('.list-refresh'); if (!b || b.disabled) return;
+  const all = $$('.list-refresh');
+  all.forEach(x => { x.disabled = true; x.setAttribute('aria-busy', 'true'); });
+  try { await refreshStatus(true); }
+  finally { all.forEach(x => { x.disabled = false; x.removeAttribute('aria-busy'); }); }
+  const svc = b.dataset.svc, label = svc === 'comfy' ? 'ComfyUI' : 'Ollama';
+  if (svcState[svc] === 'starting') toast(`${label} is still starting. Check again once the sidebar says online.`);
+  else if (svcState[svc] !== 'online') toast(`${label} isn't running, so there are no models to list. Start it, then check again.`,
+    { kind: 'warn', action: { label: `Start ${label}`, fn: () => startService(svc) } });
+  else announce('Model lists updated');
+});
 
 let ollamaDown = false, statusChecked = false;
 const noModelsOption = () => `<option value="">${ollamaDown ? '(Ollama is offline: press Start below the chat)' : '(no chat models yet: see the note in the chat)'}</option>`;
@@ -762,6 +778,7 @@ async function loadComfyInfo() {
     fillShort($('#sampler'), comfy.samplers, REC_SAMPLERS, img.sampler || 'euler', 'samplers');
     fillShort($('#scheduler'), comfy.schedulers, REC_SCHEDULERS, img.scheduler || 'simple', 'schedulers');
     loadLoraList();
+    window.comfyListsChanged?.();
   } catch (e) { console.warn('ComfyUI info failed', e); }
   function fill(sel, list, want) {
     sel.innerHTML = list.map(x => `<option>${esc(x)}</option>`).join('');

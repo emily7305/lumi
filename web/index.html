@@ -58,6 +58,7 @@
     <h1 class="sr-only">Chat</h1>
     <header class="topbar">
       <select id="chatModel" class="input" title="Chat model" aria-label="Chat model"></select>
+      <button type="button" class="btn ghost list-refresh" data-svc="ollama" data-asset="A020" title="Check again for chat models" aria-label="Check again for chat models">Check again</button>
       <select id="chatPreset" class="input" title="How Lumi behaves in this chat (edit each mode in Settings)" aria-label="Chat mode">
         <option value="general">General chat</option>
         <option value="coding">Coding</option>
@@ -129,6 +130,7 @@
             <button id="rpSideToggle" class="btn ghost side-toggle" type="button" aria-controls="rpSide" aria-expanded="false" title="Show your characters and roleplay chats">Characters</button>
             <button id="rpWho" class="rp-who" type="button" title="Open this character's page"></button>
             <select id="rpModel" class="input" title="Model that plays the character" aria-label="Roleplay model"></select>
+            <button type="button" class="btn ghost list-refresh" data-svc="ollama" data-asset="A020" title="Check again for chat models" aria-label="Check again for chat models">Check again</button>
             <div class="spacer"></div>
             <div id="rpCtx" class="ctx-meter" title="">
               <div class="ctx-text"><span id="rpCtxText">0 tokens</span></div>
@@ -348,11 +350,13 @@
           </div>
           <div id="builtinOpts">
             <label for="ckpt">Art model <span class="muted">(checkpoint)</span></label>
-            <select id="ckpt" class="input"></select>
+            <div class="pick-row"><select id="ckpt" class="input"></select>
+              <button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for art models" aria-label="Check again for art models">Check again</button></div>
           </div>
           <div id="qwenOpts">
             <label for="qUnet">Image model</label>
-            <select id="qUnet" class="input"></select>
+            <div class="pick-row"><select id="qUnet" class="input"></select>
+              <button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for image model files" aria-label="Check again for image model files">Check again</button></div>
             <details class="sub-fold" id="qwenFiles">
               <summary>Helper files <span id="qwenFilesSummary" class="muted"></span></summary>
               <label for="qClip">Text reader <span class="muted">(text encoder)</span></label>
@@ -364,7 +368,8 @@
           <div id="loraBox">
             <label>LoRAs <span class="muted">(little add-ons that teach a character or a style)</span></label>
             <div id="loraRows"></div>
-            <select id="loraAdd" aria-label="Add a LoRA" class="mt-2 input"><option value="">Add a LoRA…</option></select>
+            <div id="loraAddRow" class="pick-row mt-2"><select id="loraAdd" aria-label="Add a LoRA" class="input"><option value="">Add a LoRA…</option></select>
+              <button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for LoRAs" aria-label="Check again for LoRAs">Check again</button></div>
           </div>
           </details>
 
@@ -471,7 +476,8 @@
             <button type="button" id="cSessBtn" class="btn ghost menu-btn" aria-haspopup="dialog" aria-expanded="false" title="Model, permissions and thinking for this session">Session settings</button>
             <div class="menu panel" role="dialog" aria-label="Session settings" hidden>
               <label for="cModel">Model</label>
-              <select id="cModel" class="input" title="Model the agent uses"></select>
+              <div class="pick-row"><select id="cModel" class="input" title="Model the agent uses"></select>
+                <button type="button" class="btn ghost list-refresh" data-svc="ollama" data-asset="A020" title="Check again for chat models" aria-label="Check again for chat models">Check again</button></div>
               <label for="cMode">Permissions</label>
               <select id="cMode" class="input" title="What the agent may do without asking you" aria-describedby="cModeNote">
                 <option value="ask">Ask before edits &amp; commands</option>
@@ -599,7 +605,7 @@
               <button data-f="sdxl"><b>Illustrious / SDXL</b><small>Best for anime &amp; illustration. Fast: ~5–15 min.</small><i class="eng" data-eng="onetrainer"></i></button>
               <button data-f="qwen21"><b>Qwen Image 2.1</b><small>Photoreal, text, complex scenes. Slower: ~1–3 h. Weaker at anime styles.</small><i class="eng" data-eng="aitoolkit"></i></button>
             </div>
-            <div id="trModelBox" class="w-narrow"><label for="trModel">Base checkpoint</label><select id="trModel" class="input"></select></div>
+            <div id="trModelBox" class="w-narrow"><label for="trModel">Base checkpoint</label><div class="pick-row"><select id="trModel" class="input"></select><button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for checkpoints" aria-label="Check again for checkpoints">Check again</button></div></div>
             <div class="tr-nav"><button id="trCancel" class="btn ghost" type="button" hidden title="Leave this new project without saving it">Cancel</button><span></span><button class="btn primary" data-next>Next: add images</button></div>
           </div>
 
@@ -623,7 +629,8 @@
               <div class="mt-2 row gap">
                 <label class="inline rv-keep"><span>Keep at least <input id="rvMin" aria-label="Keep at least this many images" class="input" type="number" min="1" max="500"></span>
                   <span>and at most <input id="rvMax" aria-label="Keep at most this many images" class="input" type="number" min="1" max="500"> images</span></label>
-                <select id="rvModel" class="w-auto input" title="Vision model used for the review"></select>
+                <span class="pick-row"><select id="rvModel" class="w-auto input" title="Vision model used for the review"></select>
+                  <button type="button" class="btn ghost list-refresh" data-svc="ollama" data-asset="A020" title="Check again for vision models" aria-label="Check again for vision models">Check again</button></span>
                 <button id="rvRun" class="btn soft">Review all images</button>
                 <button id="rvApply" class="btn danger" hidden></button>
                 <button id="rvRestore" class="btn ghost" hidden></button>
@@ -642,7 +649,8 @@
             <div class="mb-3 row gap">
               <button id="trAutoCap" class="btn soft">Write missing captions</button>
               <button id="trRecap" class="btn">Rewrite all captions</button>
-              <select id="trCapModel" class="w-auto input" title="Vision model used for captions"></select>
+              <span class="pick-row"><select id="trCapModel" class="w-auto input" title="Vision model used for captions"></select>
+                <button type="button" class="btn ghost list-refresh" data-svc="ollama" data-asset="A020" title="Check again for vision models" aria-label="Check again for vision models">Check again</button></span>
               <span id="trCapStatus" class="muted"></span>
             </div>
             <div id="trCaps" class="tr-caps"></div>
@@ -750,7 +758,7 @@
                 <p class="set-hint" id="hCtx">In tokens, 8192–65536. Bigger remembers more but uses more graphics memory</p></div>
               <div><label for="setKeep">Keep the chat model awake for</label><input id="setKeep" class="input" placeholder="10m" aria-describedby="hKeep">
                 <p class="set-hint" id="hKeep">e.g. 5m or 1h; -1 keeps it loaded until you free it</p></div>
-              <div><label for="setEnhanceModel">Prompt helper model</label><select id="setEnhanceModel" class="input" aria-describedby="hEnh"></select>
+              <div><label for="setEnhanceModel">Prompt helper model</label><div class="pick-row"><select id="setEnhanceModel" class="input" aria-describedby="hEnh"></select><button type="button" class="btn ghost list-refresh" data-svc="ollama" data-asset="A020" title="Check again for chat models" aria-label="Check again for chat models">Check again</button></div>
                 <p class="set-hint" id="hEnh">Writes the detailed prompt when you press “Enhance prompt”</p></div>
             </div>
           </section>

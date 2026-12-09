@@ -185,6 +185,7 @@ select.input:disabled { background-color: var(--c-surface-1); }
 :focus-visible { outline: var(--focus-outline); outline-offset: var(--focus-offset); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--c-edge); border-radius: var(--r-2); border: 2px solid var(--c-page); }
+::-webkit-scrollbar-corner { background: transparent; }   /* else a scrolling text box gets a white square at its corner */
 
 /* ---------- controls ---------- */
 /* field: .input everywhere, plus the two message boxes (Chat, Code), which are rounder and grow with their text */
@@ -318,9 +319,14 @@ a.btn { color: var(--c-text); text-decoration: none; }
 /* icon-only: the word stays in the page for screen readers (or an aria-label names the button); only the icon shows.
    :is() carries the ids' weight so this beats the later size rules of .btn.tiny, .toast-x and .c-att button. */
 :is(.conv .x, .ws .x, .lora-row .x, .tr-item .item-acts button, .att button, .ref button, .tr-thumb button, .c-att button, .toast-x,
-    .menu-btn, label.btn.icon, #cPanelClose, #cwRefresh, #presetRen, #presetDel, .lb-zoom button)[data-asset] {
+    .menu-btn, label.btn.icon, #cPanelClose, #cwRefresh, #presetRen, #presetDel, .lb-zoom button, .list-refresh)[data-asset] {
   --icon-size: 16px; --icon-gap: 0; font-size: 0; gap: 0; }
 :is(.menu-btn, label.btn.icon)[data-asset] { padding-inline: var(--sp-2); }
+/* Check again (A020, icon only) beside a model list: asks Ollama and ComfyUI again for their models. A list in a
+   column, or in a row that wraps, sits in .pick-row with it, so the two never part; in a top bar it follows its list. */
+.pick-row { display: flex; align-items: center; gap: var(--sp-2); }
+.pick-row > select { flex: 1; min-width: 0; }
+.list-refresh { flex: none; min-width: var(--control-h); padding-inline: var(--sp-2); }
 
 /* ---------- sidebar ---------- */
 #sidebar { width: 260px; flex-shrink: 0; background: var(--c-surface-1); border-right: 1px solid var(--c-line);
@@ -737,7 +743,7 @@ details.thinking .think-body { white-space: pre-wrap; margin-top: var(--sp-2); m
 .lora-row .lora-num { padding: var(--sp-1) var(--sp-2); font-size: var(--fs-1); text-align: right; }
 .lora-row .num > input { padding-right: var(--sp-6); }   /* room for the step buttons (beats the tighter padding above) */
 .lora-row input[type=range] { width: 100%; }
-#loraRows:empty + #loraAdd { margin-top: 0; }   /* no LoRAs yet: the box sits under its label like any other */
+#loraRows:empty + #loraAddRow { margin-top: 0; }   /* no LoRAs yet: the box sits under its label like any other */
 .lora-row small { grid-column: 1 / -1; color: var(--c-wait); font-size: var(--fs-1); margin-top: calc(-1 * var(--sp-0)); }
 
 #reloadBanner { position: fixed; top: var(--sp-3); left: 50%; transform: translateX(-50%); z-index: 100; background: var(--c-surface-1); color: var(--c-text);
@@ -1447,7 +1453,7 @@ textarea.mono { font-family: var(--font-mono); font-size: var(--fs-2); }
   .grid3 { grid-template-columns: minmax(0, 1fr); }
   #rpComposer { padding: var(--sp-2) var(--sp-3) var(--sp-3); }
   .rp-chat .topbar { padding: var(--sp-2) var(--sp-3); gap: var(--sp-1); }
-  #rpModel { display: none; }   /* the model is picked in Settings (or a wider window); the bar keeps the character and Memory */
+  #rpModel, #rpModel + .list-refresh { display: none; }   /* the model is picked in Settings (or a wider window); the bar keeps the character and Memory */
   .rp-pic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rp-nav { position: sticky; bottom: 0; background: var(--c-page); padding: var(--sp-2) 0; margin-top: var(--sp-4); }
   .rp-mem { width: 100%; }
