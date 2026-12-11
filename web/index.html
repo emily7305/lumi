@@ -572,8 +572,8 @@
         <div class="side-bar"><button id="trSideToggle" class="btn ghost side-toggle" type="button" aria-controls="trSide" aria-expanded="false" title="Show your LoRA projects, saved LoRAs and engines">Projects</button></div>
         <div id="trEmpty" class="c-empty">
           <h2><span class="lamp" aria-hidden="true"></span>Teach a model something new</h2>
-          <div>A LoRA is a small add-on file that teaches an image model a <b>character</b>, an <b>object</b> or a <b>style</b>
-            from 15–40 example pictures. Lumi walks you through it step by step.</div>
+          <div>A LoRA is a small add-on file that teaches an image model something new, like a <b>character</b>, an <b>object</b>,
+            a <b>style</b>, an <b>outfit</b> or a <b>pose</b>, from 15–40 example pictures. Lumi walks you through it step by step.</div>
           <div class="c-cta"><button class="btn primary big" id="trStart">Start a new LoRA</button></div>
         </div>
 
@@ -589,16 +589,13 @@
           <!-- step 1 -->
           <div class="tr-step" data-step="1">
             <h3>What are you teaching?</h3>
-            <div class="cards" id="trKind">
-              <button data-k="character"><b>A character</b><small>A person, pet or creature, shown in new scenes</small></button>
-              <button data-k="style"><b>A style</b><small>Make anything look like these pictures</small></button>
-              <button data-k="object"><b>An object</b><small>A product, item or vehicle</small></button>
-            </div>
+            <div class="cards kinds" id="trKind"></div>   <!-- drawn from TEACH in train.js -->
+            <div id="trPartBox" class="mt-2 w-narrow" hidden><label for="trPart">Which part?</label><select id="trPart" class="input"></select></div>
             <div class="mt-2 grid2">
               <div><label for="trName">Project name</label><input id="trName" class="input" placeholder="e.g. mochi_cat"></div>
               <div><label for="trTrigger">Trigger word <span class="muted">(you type it in prompts to switch the LoRA on)</span></label>
                 <div class="row gap"><input id="trTrigger" class="grow input" placeholder="e.g. softwatercolor"><button id="trSuggest" class="btn tiny" type="button" title="Suggest a trigger word from the project name">Suggest</button></div></div>
-              <div id="trClassBox"><label for="trClass">What is it, in one or two words? <span class="muted">(e.g. "cat", "woman", "red mug")</span></label><input id="trClass" class="input" placeholder="e.g. cat"></div>
+              <div id="trClassBox"><label for="trClass">What is it, in one or two words? <span class="muted" id="trClassHint">(e.g. "cat", "woman", "red mug")</span></label><input id="trClass" class="input" placeholder="e.g. cat"></div>
             </div>
             <h3 class="mt-5">Which image model?</h3>
             <div class="cards" id="trFamily">

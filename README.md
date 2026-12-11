@@ -142,7 +142,7 @@ Type `/` to see built-in commands like `/review` and `/explain`.
 
 ![The LoRA tab with 15 training pictures](screenshots/lora.png)
 
-Train an image model on a character, object, or style in five steps:
+Train an image model on a character, style, object, outfit, hairstyle, pose, expression, body part, place, camera look or lighting look in five steps:
 
 1. Choose what to teach and pick a model type (SDXL or Qwen Image).
 2. Add 15 to 40 training pictures.

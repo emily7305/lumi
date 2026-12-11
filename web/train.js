@@ -17,6 +17,234 @@ const thumbUrl = f => imgUrl(f) + '&w=' + THUMB_W;
 const thumbOf = u => u.startsWith('/files/') ? u + (u.includes('?') ? '&' : '?') + 'w=' + THUMB_W : u;
 const post = (action, body = {}) => api('/api/train/do', { json: { action, ...body } });
 
+// ==== What a LoRA can learn: one entry per card in step 1, in the order shown.
+// cls: what the "What is it" box does. need = must be filled in, optional = may stay empty, none = hidden,
+//      part = hidden; the body part picked under the cards (PARTS) is used instead.
+// teach: how the vision model is told what the LoRA learns. tip: step 2 note. focus: default AI review focus.
+// cap: caption instructions; captions leave out what the LoRA learns, so the trigger word takes it on.
+// test: a random test scene [sentence for Qwen, tags for SDXL]. clsInScene: the scene already names the class word.
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const art = w => /^(a|an|the)\s/i.test(w) ? w : (/^[aeiou]/i.test(w) ? 'an ' : 'a ') + w;
+const CAP_END = 'Output only the caption, nothing else.';
+// Short random test prompts, as ready-made scenes so subject and place always fit together.
+const RP = {
+  // style LoRAs: a whole scene (any subject, so you can see the style carry over)
+  scenes: [['a fox curled up in a snowy forest', 'fox, snow, forest'], ['a young woman reading in a cozy cafe', '1girl, reading, cafe, indoors'],
+    ['an old man feeding pigeons in a park', 'old man, pigeons, park'], ['a sleepy cat on a sunny windowsill', 'cat, sleeping, windowsill, sunlight'],
+    ['a knight resting by a campfire at night', 'knight, armor, campfire, night'], ['a small dragon perched on a castle tower', 'dragon, castle, tower'],
+    ['a friendly robot watering flowers in a garden', 'robot, watering can, garden, flowers'], ['a steaming bowl of ramen on a wooden counter', 'ramen, food, wooden counter, steam'],
+    ['a lighthouse on a cliff at sunset', 'lighthouse, cliff, sunset, ocean'], ['a boy flying a kite on a windy beach', '1boy, kite, beach, wind'],
+    ['a bunny in a field of flowers', 'rabbit, flower field'], ['a vintage car on a rainy city street at night', 'car, vintage, city street, rain, night'],
+    ['a girl with an umbrella under cherry blossoms', '1girl, umbrella, cherry blossoms'], ['a cottage by a quiet lake in autumn', 'cottage, lake, autumn leaves']],
+  // character LoRAs: pose + place pairs that make sense together
+  doing: [['standing in a sunny park', 'standing, park, sunlight'], ['sitting on a bench in a park', 'sitting, bench, park'],
+    ['waving on a busy city street', 'waving, city street'], ['walking along the beach', 'walking, beach'],
+    ['reading a book in a library', 'reading, book, library'], ['smiling in a cozy cafe', 'smiling, cafe, indoors'],
+    ['looking back on a snowy street', 'looking back, snow, street'], ['holding a cup of tea in a bedroom', 'holding cup, tea, bedroom, indoors'],
+    ['relaxing in a flower field', 'sitting, flower field'], ['standing on a rooftop at night', 'standing, rooftop, night, city lights']],
+  objPlaces: [['on a wooden table', 'on table, wooden table'], ['on a shelf', 'shelf'], ['in the grass', 'grass'],
+    ['on a windowsill', 'windowsill'], ['in the snow', 'snow'], ['on a picnic blanket', 'picnic blanket']],
+  shots: [['full body', 'full body'], ['close-up', 'close-up'], ['upper body', 'upper body']],
+  // who wears or shows what an outfit, hairstyle, pose, expression or body part LoRA learns
+  people: [['a woman', '1girl'], ['a man', '1boy'], ['an old woman', 'old woman'], ['an old man', 'old man']],
+  places: [['in a sunny park', 'park, sunlight'], ['in a cozy cafe', 'cafe, indoors'], ['in a library', 'library'],
+    ['on a snowy street', 'snow, street'], ['in a flower field', 'flower field'], ['on a rooftop at night', 'rooftop, night'],
+    ['on a beach at sunset', 'beach, sunset'], ['in a quiet forest', 'forest']],
+  // place LoRAs: the same place at other times, in other weather, from other sides
+  views: [['at sunrise', 'sunrise'], ['on a rainy afternoon', 'rain'], ['at night with warm lights', 'night, warm lights'],
+    ['covered in snow', 'snow, winter'], ['on a bright summer day', 'summer, day'], ['with a few people walking through', 'people, walking'],
+    ['seen from a high angle', 'from above'], ['in autumn', 'autumn']],
+};
+/** A person doing one of `list`, with a shot: [sentence, tags]. */
+function personScene(list, shot) {
+  const [who, whoTag] = pick(RP.people), [s, t] = pick(list), [sh, shTag] = shot || pick(RP.shots);
+  return [`${who} ${s}, ${sh}`, `${whoTag}, ${t}, ${shTag}`];
+}
+// Anatomy: which part, how to say it, what the captions leave out, and test scenes that show it.
+const PARTS = {
+  hands: { label: 'Hands', noun: 'hands', detail: 'their shape, fingers, nails and joints', shot: ['upper body', 'upper body'],
+    focus: 'well-formed hands: the right number of fingers, natural joints and clear detail',
+    tests: [['holding a cup of tea', 'holding cup, tea'], ['playing the piano', 'playing piano, piano'], ['waving hello', 'waving'],
+      ['writing with a pen at a desk', 'writing, pen, desk'], ['tying a ribbon on a gift box', 'gift box, ribbon']] },
+  feet: { label: 'Feet', noun: 'feet', detail: 'their shape, toes and proportions', shot: ['full body', 'full body'],
+    focus: 'well-formed feet: natural shape, the right number of toes and clear detail',
+    tests: [['walking in sandals on a wooden boardwalk', 'sandals, walking, boardwalk'], ['standing barefoot on a sandy beach', 'barefoot, standing, beach'],
+      ['sitting on a dock with feet in the water', 'sitting, dock, water'], ['stepping over a puddle in sneakers', 'sneakers, puddle']] },
+  legs: { label: 'Legs', noun: 'legs', detail: 'their shape, length, knees and proportions', shot: ['full body', 'full body'],
+    focus: 'well-formed legs: natural length, knees and proportions',
+    tests: [['running on a track', 'running, running track'], ['riding a bicycle on a country road', 'riding bicycle, road'],
+      ['kicking a football in a park', 'kicking, soccer ball, park'], ['climbing stone stairs', 'climbing stairs, stone stairs'], ['jumping over a stream', 'jumping, stream']] },
+  arms: { label: 'Arms', noun: 'arms', detail: 'their shape, elbows, wrists and proportions', shot: ['upper body', 'upper body'],
+    focus: 'well-formed arms: natural length, elbows and wrists, and clear detail',
+    tests: [['lifting a wooden crate', 'lifting, crate'], ['reaching for a book on a high shelf', 'reaching, bookshelf'], ['climbing a rope', 'climbing, rope'],
+      ['stretching after a run', 'stretching, outdoors'], ['carrying a basket of apples', 'carrying, basket, apple']] },
+  eyes: { label: 'Eyes', noun: 'eyes', detail: 'their shape, irises, pupils and lashes', shot: ['close-up', 'close-up'],
+    focus: 'well-formed eyes: matching shape and size, clear irises and pupils, fine detail',
+    tests: [['looking out of a rainy window', 'looking outside, window, rain'], ['reading under a desk lamp', 'reading, desk lamp'],
+      ['smiling in the snow', 'smile, snow'], ['looking up at the night sky', 'looking up, night sky']] },
+  face: { label: 'Face shape', noun: 'face', detail: 'the face shape, jawline, cheeks, chin and proportions', shot: ['portrait', 'portrait'],
+    focus: 'a consistent, well-proportioned face shape: jawline, cheeks, chin and proportions',
+    tests: [['in a sunny park', 'park, sunlight'], ['in a cozy cafe', 'cafe, indoors'], ['looking to the side by a window', 'looking to the side, window'],
+      ['on a city street at dusk', 'city street, dusk']] },
+  mouth: { label: 'Mouth and teeth', noun: 'mouth and teeth', detail: 'the shape of the lips, mouth and teeth', shot: ['close-up', 'close-up'],
+    focus: 'a well-formed mouth: natural lips and evenly drawn teeth',
+    tests: [['laughing at a picnic', 'laughing, picnic'], ['smiling widely', 'smile, teeth'], ['biting into a red apple', 'eating, apple'],
+      ['singing on a small stage', 'singing, stage']] },
+  ears: { label: 'Ears', noun: 'ears', detail: 'the shape and detail of the ears', shot: ['close-up', 'close-up'],
+    focus: 'well-formed ears: natural shape, size and clear detail',
+    tests: [['with hair tucked behind the ear, seen from the side', 'profile, hair behind ear'], ['wearing small earrings, seen from the side', 'earrings, from side'],
+      ['listening to music in a park', 'listening to music, park']] },
+  extras: { label: 'Tails, wings and horns', noun: 'tails, wings and horns', detail: 'the shape, size and detail of the tails, wings or horns', shot: null,
+    focus: 'tails, wings or horns that are well formed, attached naturally and drawn with clear detail',
+    // not a person: a fantasy character or creature, so the scene is whole
+    scenes: [['a fantasy character with large feathered wings standing on a cliff', 'fantasy, feathered wings, cliff'],
+      ['a creature with curled horns in a misty forest', 'horns, forest, fog'], ['a fox spirit with a fluffy tail in a shrine garden', 'fox tail, shrine, garden'],
+      ['a dragon knight with wings and horns at sunset', 'dragon, wings, horns, sunset']] },
+};
+const TEACH = {
+  character: { label: 'A character', blurb: 'A person, pet or creature, shown in new scenes', cls: 'need', clsInScene: true,
+    clsHint: '(e.g. "cat", "woman", "red mug")', clsHolder: 'e.g. cat',
+    clsMsg: 'Say what it is in a word or two (for example "cat", "woman", "red mug"). It helps the model a lot.',
+    teach: 'a character',
+    tip: 'Character: different <b>angles, outfits, expressions and backgrounds</b>. Mostly the subject, not crowds.',
+    focus: 'the subject shown clearly and consistently — face, features and defining details',
+    help: m => `Captions start with <b>${esc(m.trigger)}, ${esc(m.classword)}</b> and describe everything that <i>changes</i> between pictures (pose, outfit, background), but not the ${esc(m.classword)}'s permanent look, so that gets attached to the trigger word.`,
+    cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific ${c}.
+Write ONE caption for the image ${f.how}. Start EXACTLY with "${t}, ${c}" and continue naturally from there.
+Describe: pose and action, clothing or accessories that could change, expression, camera framing (close-up, full body…), setting/background and lighting.
+Do NOT describe the ${c}'s permanent identity (face shape, eye colour, fur or skin pattern, hair colour, body type) — the trigger word must learn those.
+${CAP_END}`,
+    test: m => { const c = (m.classword || '').trim(), [dg, sh] = [pick(RP.doing), pick(RP.shots)];
+      return [`${art(c || 'person')} ${dg[0]}, ${sh[0]}`, `${c ? c + ', ' : ''}${dg[1]}, ${sh[1]}`]; } },
+  style: { label: 'A style', blurb: 'Make anything look like these pictures', cls: 'none', suffix: 'style',
+    teach: 'an art style',
+    tip: 'Style: use many <b>different subjects</b> (people, animals, objects, places) all in the same style.',
+    focus: 'a consistent art style — rendering, line work, colour palette, shading and overall look',
+    help: m => `Captions describe <b>what's in</b> each picture, not the style, so the style gets attached to your trigger word <b>${esc(m.trigger)}</b>.`,
+    cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns an ART STYLE.
+Write ONE caption ${f.how}. Start EXACTLY with "${t}," and continue naturally from there.
+Describe only the CONTENT: the subject(s) and what they look like, what they are doing, the setting, composition and framing.
+Do NOT mention the style, medium, colour palette, line work, shading, or words like "illustration", "drawing", "painting", "anime", "art", "style" — the trigger word must learn the style.
+${CAP_END}`,
+    test: () => pick(RP.scenes) },
+  object: { label: 'An object', blurb: 'A product, item or vehicle', cls: 'need', clsInScene: true,
+    clsHint: '(e.g. "red mug", "bicycle", "teddy bear")', clsHolder: 'e.g. red mug',
+    clsMsg: 'Say what it is in a word or two (for example "red mug", "bicycle"). It helps the model a lot.',
+    teach: 'an object',
+    tip: 'Object: different <b>angles, lighting and surroundings</b>. The object should be clearly visible.',
+    focus: 'the object shown clearly with accurate shape, materials and details',
+    help: m => TEACH.character.help(m),
+    cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific ${c}.
+Write ONE caption ${f.how}. Start EXACTLY with "${t}, ${c}" and continue naturally from there.
+Describe the viewing angle, what surrounds it, background, lighting and framing — NOT the ${c}'s own design details (shape, colours, logos, materials); the trigger word must learn those.
+${CAP_END}`,
+    test: m => { const c = (m.classword || '').trim(), pl = pick(RP.objPlaces);
+      return [`${art(c || 'object')} ${pl[0]}`, `${c || 'object'}, ${pl[1]}, no humans`]; } },
+  outfit: { label: 'An outfit', blurb: 'Clothes or a costume, worn by anyone', cls: 'need',
+    clsHint: '(e.g. "raincoat", "knight armour", "kimono")', clsHolder: 'e.g. raincoat',
+    clsMsg: 'Say what the outfit is in a word or two (for example "raincoat" or "knight armour").',
+    teach: 'an outfit', learns: 'the outfit itself',
+    tip: 'Outfit: the same outfit on <b>different people, poses and backgrounds</b>. Show the whole outfit clearly in most pictures.',
+    focus: 'the outfit shown clearly and consistently — its cut, colours, patterns, materials and details',
+    cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific outfit: ${c}.
+Write ONE caption ${f.how}. Start EXACTLY with "${t}, ${c}" and continue naturally from there.
+Describe who is wearing it (kind of person, hair, expression), their pose and action, camera framing, setting/background and lighting.
+Do NOT describe the outfit's own design (cut, colours, patterns, fabric, trims, matching accessories) — the trigger word must learn those.
+${CAP_END}`,
+    test: () => personScene(RP.doing, pick([RP.shots[0], RP.shots[2]])) },
+  hairstyle: { label: 'A hairstyle', blurb: 'A haircut or hairdo, on anyone', cls: 'need',
+    clsHint: '(e.g. "braided bun", "curly bob")', clsHolder: 'e.g. braided bun',
+    clsMsg: 'Say what the hairstyle is in a word or two (for example "braided bun" or "curly bob").',
+    teach: 'a hairstyle', learns: 'the hairstyle',
+    tip: 'Hairstyle: the same hairstyle seen from the <b>front, side and back</b>, on different people if you can. Keep the hair clearly visible, not under a hat.',
+    focus: 'the hairstyle shown clearly — its shape, length, texture and how it is styled',
+    cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific hairstyle: ${c}.
+Write ONE caption ${f.how}. Start EXACTLY with "${t}, ${c}" and continue naturally from there.
+Describe the person (kind of person, expression, clothing), their pose, camera framing, setting/background and lighting. You may name the hair colour.
+Do NOT describe the hairstyle itself (shape, length, texture, parting, how it is tied or styled, hair accessories) — the trigger word must learn those.
+${CAP_END}`,
+    test: () => personScene(RP.doing, pick([RP.shots[2], ['seen from behind', 'from behind'], ['portrait', 'portrait']])) },
+  pose: { label: 'A pose', blurb: 'A body position or action', cls: 'optional',
+    clsHint: '(optional, e.g. "sitting cross-legged")', clsHolder: 'e.g. jumping pose',
+    teach: 'a pose', learns: 'the pose',
+    tip: 'Pose: the same pose with <b>different people, outfits, angles and places</b>. The whole body should be visible.',
+    focus: 'the pose shown clearly and accurately — body position, arms, legs and balance',
+    cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific pose${c ? ': ' + c : ''}.
+Write ONE caption ${f.how}. Start EXACTLY with "${c ? `${t}, ${c}` : t + ','}" and continue naturally from there.
+Describe who is in the picture (kind of person, clothing, hair, expression), the camera framing, setting/background and lighting.
+Do NOT describe the pose (body position, where the arms, legs, hands and head are, the action or gesture) — the trigger word must learn it.
+${CAP_END}`,
+    test: () => personScene(RP.places, ['full body', 'full body']) },
+  expression: { label: 'An expression', blurb: 'A look on the face, like a shy smile', cls: 'optional',
+    clsHint: '(optional, e.g. "shy smile", "surprised")', clsHolder: 'e.g. shy smile',
+    teach: 'a facial expression', learns: 'the expression',
+    tip: 'Expression: the same expression on <b>different faces</b>. Mostly close-ups where the face is clear.',
+    focus: 'the facial expression shown clearly — eyes, eyebrows, mouth and the feeling it shows',
+    cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific facial expression${c ? ': ' + c : ''}.
+Write ONE caption ${f.how}. Start EXACTLY with "${c ? `${t}, ${c}` : t + ','}" and continue naturally from there.
+Describe who is in the picture (kind of person, hair, clothing), their pose, the camera framing, setting/background and lighting.
+Do NOT describe the facial expression, mood or feeling (eyes, eyebrows, mouth, tears, blush) — the trigger word must learn it.
+${CAP_END}`,
+    test: () => personScene(RP.places, pick([['close-up', 'close-up'], ['portrait', 'portrait']])) },
+  anatomy: { label: 'Anatomy', blurb: 'Better hands, eyes, ears, wings and more', cls: 'part',
+    teach: 'well-drawn body parts', learns: 'how that part looks',
+    tip: 'Anatomy: clear, well-drawn examples of this part in <b>many positions and angles</b>, on different people or characters. The part should be easy to see.',
+    cap: (t, c, f, part) => `You write training captions for an image-generation LoRA that learns to draw ${part.noun} well.
+Write ONE caption ${f.how}. Start EXACTLY with "${t}, ${c}" and continue naturally from there.
+Describe the whole picture: who or what is shown, pose and action, clothing, camera framing, setting/background and lighting. You may say where the ${part.noun} are and what they are doing.
+Do NOT describe how the ${part.noun} look (${part.detail}) — the trigger word must learn that.
+${CAP_END}`,
+    test: m => { const part = PARTS[m.part] || PARTS.hands;
+      return part.scenes ? pick(part.scenes) : personScene(part.tests, part.shot); } },
+  place: { label: 'A place', blurb: 'A room, building or landscape', cls: 'optional',
+    clsHint: '(optional, e.g. "old library", "harbour town")', clsHolder: 'e.g. old library',
+    teach: 'a place', learns: "the place's own features",
+    tip: 'Place: the same place from <b>different viewpoints, times of day and weather</b>. Few people blocking the view.',
+    focus: 'the place shown clearly — its layout, architecture, landmarks and atmosphere',
+    cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific place${c ? ': ' + c : ''}.
+Write ONE caption ${f.how}. Start EXACTLY with "${c ? `${t}, ${c}` : t + ','}" and continue naturally from there.
+Describe what changes between pictures: people, animals or things that come and go, the weather, time of day and lighting, and the viewpoint and framing.
+Do NOT describe the place's own lasting features (layout, architecture, furniture, landmarks, colours and materials) — the trigger word must learn those.
+${CAP_END}`,
+    test: () => { const [s, t] = pick(RP.views); return [`a wide view ${s}`, `scenery, ${t}`]; } },
+  camera: { label: 'A camera look', blurb: 'An angle, lens or way of framing', cls: 'optional',
+    clsHint: '(optional, e.g. "fisheye lens", "low angle")', clsHolder: 'e.g. low angle',
+    teach: 'a camera angle or lens look', learns: 'the camera angle or lens',
+    tip: 'Camera: the same angle, lens or framing across <b>many different subjects and scenes</b>.',
+    focus: 'the camera look shown consistently — viewpoint, distance, perspective, lens and framing',
+    cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific camera look${c ? ': ' + c : ''}.
+Write ONE caption ${f.how}. Start EXACTLY with "${c ? `${t}, ${c}` : t + ','}" and continue naturally from there.
+Describe only the CONTENT: the subject(s) and what they look like and do, the setting, lighting and colours.
+Do NOT mention the camera angle, viewpoint, distance, lens, perspective, framing or depth of field (no "close-up", "from above", "wide shot", "fisheye" and the like) — the trigger word must learn those.
+${CAP_END}`,
+    test: () => pick(RP.scenes) },
+  lighting: { label: 'A lighting look', blurb: 'A kind of light and shadow', cls: 'optional',
+    clsHint: '(optional, e.g. "golden hour", "neon glow")', clsHolder: 'e.g. golden hour',
+    teach: 'a lighting look', learns: 'the lighting',
+    tip: 'Lighting: the same kind of light across <b>many different subjects and places</b>.',
+    focus: 'the lighting shown consistently — light direction, colour, shadows and contrast',
+    cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific lighting look${c ? ': ' + c : ''}.
+Write ONE caption ${f.how}. Start EXACTLY with "${c ? `${t}, ${c}` : t + ','}" and continue naturally from there.
+Describe only the CONTENT: the subject(s) and what they look like and do, the setting, composition and framing.
+Do NOT mention the light (light sources, direction, colour of the light, shadows, glow, contrast, time of day or the mood the light makes) — the trigger word must learn those.
+${CAP_END}`,
+    test: () => pick(RP.scenes) },
+};
+const kindOf = m => TEACH[m?.kind] || TEACH.character;   // a project from a newer Lumi with an unknown kind still opens
+const partOf = m => kindOf(m).cls === 'part' ? PARTS[m.part] || null : null;
+/** The words every caption and test prompt starts with: the trigger word, then the class word if the card uses one. */
+function capPrefix(m) {
+  const c = kindOf(m).cls === 'none' ? '' : (partOf(m)?.noun || (m.classword || '').trim());
+  return c ? `${m.trigger}, ${c}` : m.trigger;
+}
+/** What the LoRA learns, for the vision model's instructions, e.g. "a character: cat" or "well-drawn hands". */
+function teachLine(m) {
+  const K = kindOf(m), part = partOf(m);
+  if (K.cls === 'part') return part ? `well-drawn ${part.noun}` : K.teach;
+  return K.teach + (K.cls !== 'none' && m.classword ? ': ' + m.classword : '');
+}
+const focusOf = m => partOf(m)?.focus || kindOf(m).focus || '';
+
 // ==== Sidebar
 async function refreshSide() {
   try { info = await api('/api/train/info'); } catch { return; }
@@ -190,10 +418,12 @@ function fieldError(el, msg) {
 async function validate(s) {
   if (s === 1) {
     const m = proj.meta, name = $('#trName').value.trim(), trig = $('#trTrigger').value.trim(), cls = $('#trClass').value.trim();
-    if (!m.kind) return fieldError($('#trKind'), 'Pick what you are teaching: a character, a style or an object.');
+    if (!TEACH[m.kind]) return fieldError($('#trKind'), 'Pick what you are teaching.');
+    const K = kindOf(m);
     if (!/^[A-Za-z0-9_-]{1,48}$/.test(name)) return fieldError($('#trName'), 'Give the project a name using letters, numbers, - or _ (no spaces).');
     if (!trig || /\s/.test(trig)) return fieldError($('#trTrigger'), `Pick a trigger word: one made-up word without spaces, for example "${suggestTrigger()}".`);
-    if (m.kind !== 'style' && !cls) return fieldError($('#trClass'), 'Say what it is in a word or two (for example "cat", "woman", "red mug"). It helps the model a lot.');
+    if (K.cls === 'part' && !PARTS[m.part]) return fieldError($('#trPart'), 'Pick which part the LoRA should learn.');
+    if (K.cls === 'need' && !cls) return fieldError($('#trClass'), K.clsMsg);
     if (!m.family) return fieldError($('#trFamily'), 'Pick the image model to train for.');
     if (m.family === 'sdxl' && !$('#trModel').value) return fieldError($('#trModel'), 'Pick a base checkpoint.');
     if (proj.isNew) {
@@ -203,7 +433,9 @@ async function validate(s) {
       if (exists) return fieldError($('#trName'), 'A project with that name already exists. Pick another name.');
     } else if (name !== proj.name) { $('#trName').value = proj.name; return fieldError($('#trName'), 'To rename a project, use Rename next to it in the list on the left.'); }
     proj.name = name; proj.isNew = false; $('#trCancel').hidden = true;   // saved now: leave it from the project list
-    const extra = { trigger: trig, classword: cls };
+    // Anatomy: the part's name is the class word; cards without a class word save none
+    const extra = { trigger: trig, classword: K.cls === 'part' ? PARTS[m.part].noun : K.cls === 'none' ? '' : cls };
+    if (K.cls !== 'part' && m.part) m.part = '';   // dataset.json keeps keys it isn't sent, so clear it
     if (m.family === 'sdxl') extra.model = $('#trModel').value;
     else Object.assign(extra, { model: $('#qUnet').value, clip: $('#qClip').value, vae: $('#qVae').value });
     await saveMeta(extra);
@@ -229,10 +461,15 @@ async function validate(s) {
 // ==== Step 1
 function suggestTrigger() {
   const base = ($('#trName').value || $('#trClass').value || 'my').toLowerCase().replace(/[^a-z]/g, '').slice(0, 5) || 'my';
-  return base + ['zx', 'qv', 'kx', 'vy'][Math.floor(Math.random() * 4)] + (proj?.meta.kind === 'style' ? 'style' : '');
+  return base + ['zx', 'qv', 'kx', 'vy'][Math.floor(Math.random() * 4)] + (proj ? kindOf(proj.meta).suffix || '' : '');
 }
 $('#trSuggest').onclick = () => { $('#trTrigger').value = suggestTrigger(); };
+// The cards, drawn once from TEACH; Anatomy's parts fill the "Which part?" list.
+$('#trKind').innerHTML = Object.entries(TEACH).map(([k, K]) =>
+  `<button type="button" data-k="${k}" aria-pressed="false"><b>${esc(K.label)}</b><small>${esc(K.blurb)}</small></button>`).join('');
+$('#trPart').innerHTML = '<option value="">Pick a part</option>' + Object.entries(PARTS).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join('');
 $('#trKind').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { proj.meta.kind = b.dataset.k; renderStep1(); } };
+$('#trPart').onchange = e => { proj.meta.part = e.target.value; };
 $('#trFamily').onclick = e => { const b = e.target.closest('[data-f]'); if (b && !b.disabled) { proj.meta.family = b.dataset.f; renderStep1(); } };
 // Base checkpoints come from ComfyUI: refill the list whenever ComfyUI's lists reload, keeping the one picked.
 window.comfyListsChanged = () => {
@@ -243,16 +480,19 @@ window.comfyListsChanged = () => {
 };
 function renderStep1() {
   const m = proj.meta;
-  $$('#trKind button').forEach(b => b.classList.toggle('sel', b.dataset.k === m.kind));
+  const K = TEACH[m.kind];
+  $$('#trKind button').forEach(b => { const on = b.dataset.k === m.kind; b.classList.toggle('sel', on); b.setAttribute('aria-pressed', String(on)); });
   $$('#trFamily button').forEach(b => b.classList.toggle('sel', b.dataset.f === m.family));
-  $('#trClassBox').hidden = m.kind === 'style';
+  $('#trClassBox').hidden = !K || K.cls === 'none' || K.cls === 'part';
+  if (K?.clsHint) { $('#trClassHint').textContent = K.clsHint; $('#trClass').placeholder = K.clsHolder; }
+  $('#trPartBox').hidden = K?.cls !== 'part';
+  $('#trPart').value = PARTS[m.part] ? m.part : '';
   $('#trName').disabled = !proj.isNew;
   $('#trModelBox').hidden = m.family !== 'sdxl';
   const ck = comfy.ckpts || [];
   $('#trModel').innerHTML = ck.map(c => `<option>${esc(c)}</option>`).join('') || '<option value="">(no checkpoints found. Is ComfyUI running?)</option>';
   const want = m.model && ck.includes(m.model) ? m.model : ck.find(c => /illustrious/i.test(c)) || ck[0];
   if (want) $('#trModel').value = want;
-  if (m.kind === 'style' && m.family === 'qwen21') $('#trModelBox').insertAdjacentHTML('afterend', '');
 }
 
 // ==== AI notes
@@ -305,7 +545,7 @@ document.addEventListener('scroll', () => { hoverNote.hidden = true; }, true);
 // ==== Step 2
 function renderStep2() {
   $('#trGalleryPick').hidden = true;
-  const n = proj.images.length, kind = proj.meta.kind;
+  const n = proj.images.length;
   // The server reads each picture's real size from the file; that always wins over a measured preview.
   for (const i of proj.images) if (i.w) dims[i.file] = [i.w, i.h];
   const small = proj.images.filter(i => dims[i.file] && Math.min(...dims[i.file]) < 768).length;
@@ -321,9 +561,7 @@ function renderStep2() {
       const kinds = [...new Set(bad.map(i => i.real.toUpperCase()))].join('/');
       return [['bad', `${bad.length} image(s) are really ${kinds} files inside (even if named .jpg). The trainers and the vision model may not read them. <button class="btn tiny primary" id="trFixFormats">Convert to real JPG</button>`]];
     })(),
-    ['', kind === 'style' ? 'Style: use many <b>different subjects</b> (people, animals, objects, places) all in the same style.'
-      : kind === 'character' ? 'Character: different <b>angles, outfits, expressions and backgrounds</b>. Mostly the subject, not crowds.'
-      : 'Object: different <b>angles, lighting and surroundings</b>. The object should be clearly visible.'],
+    ['', kindOf(proj.meta).tip],
   ];
   $('#trTips').innerHTML = tips.map(([c, t]) => `<div class="${c}">${c === 'ok' ? 'OK: ' : c === 'warn' ? 'Check: ' : c === 'bad' ? 'Problem: ' : ''}${t}</div>`).join('');
   if ($('#trFixFormats')) $('#trFixFormats').onclick = convertBadFormats;
@@ -397,11 +635,6 @@ const toB64 = blob => new Promise(res => { const r = new FileReader(); r.onload 
 // Every image gets its own request (no context limit): the vision model scores it on the user's focus,
 // optionally against starred reference images, plus technical quality. Then all images are ranked and the
 // "keep at least N" floor decides what may be set aside. Nothing is ever rejected below that number.
-const REVIEW_FOCUS = {
-  style: 'a consistent art style — rendering, line work, colour palette, shading and overall look',
-  character: 'the subject shown clearly and consistently — face, features and defining details',
-  object: 'the object shown clearly with accurate shape, materials and details',
-};
 const REVIEW_SCHEMA = {
   type: 'object',
   properties: {
@@ -440,7 +673,7 @@ const shrinkForReview = file => imageForModel(file, 1024);
 const NO_VISION = /does not support (images|vision)|multimodal|no vision|image input is not supported/i;
 function reviewPrompt(focus, nRefs) {
   const m = proj.meta;
-  return `You review candidate training images for an image-generation LoRA (${m.kind}${m.classword ? ': ' + m.classword : ''}).
+  return `You review candidate training images for an image-generation LoRA (${teachLine(m)}).
 The user cares most about: ${focus}
 ${nRefs ? `The first ${nRefs} image(s) are REFERENCES showing exactly the look the user wants. The LAST image is the CANDIDATE.` : 'You are shown one CANDIDATE image.'}
 Score the CANDIDATE honestly, using the whole 1-10 scale (5 = average, 9-10 = excellent, 1-3 = poor):
@@ -480,7 +713,7 @@ function assignVerdicts() {
 }
 function renderReviewPanel() {
   const m = proj.meta;
-  if (!$('#rvFocus').value) $('#rvFocus').value = m.focus || REVIEW_FOCUS[m.kind] || '';
+  if (!$('#rvFocus').value) $('#rvFocus').value = m.focus || focusOf(m);
   if (!$('#rvMin').value) $('#rvMin').value = m.keepMin || 15;
   if (!$('#rvMax').value) $('#rvMax').value = m.keepMax || Math.max(+$('#rvMin').value || 15, 20);
   const sel = $('#rvModel'), want = LS.get('capModel', '');
@@ -711,27 +944,11 @@ const CAP_FORMAT = {
   qwen21: { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160 },
   sdxl: { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160 },
 };
-const CAP_SYS = {
-  character: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific ${c}.
-Write ONE caption for the image ${f.how}. Start EXACTLY with "${t}, ${c}" and continue naturally from there.
-Describe: pose and action, clothing or accessories that could change, expression, camera framing (close-up, full body…), setting/background and lighting.
-Do NOT describe the ${c}'s permanent identity (face shape, eye colour, fur or skin pattern, hair colour, body type) — the trigger word must learn those.
-Output only the caption, nothing else.`,
-  object: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific ${c}.
-Write ONE caption ${f.how}. Start EXACTLY with "${t}, ${c}" and continue naturally from there.
-Describe the viewing angle, what surrounds it, background, lighting and framing — NOT the ${c}'s own design details (shape, colours, logos, materials); the trigger word must learn those.
-Output only the caption, nothing else.`,
-  style: (t, c, f) => `You write training captions for an image-generation LoRA that learns an ART STYLE.
-Write ONE caption ${f.how}. Start EXACTLY with "${t}," and continue naturally from there.
-Describe only the CONTENT: the subject(s) and what they look like, what they are doing, the setting, composition and framing.
-Do NOT mention the style, medium, colour palette, line work, shading, or words like "illustration", "drawing", "painting", "anime", "art", "style" — the trigger word must learn the style.
-Output only the caption, nothing else.`,
-};
 function renderStep3() {
   const m = proj.meta;
-  $('#trCapHelp').innerHTML = m.kind === 'style'
-    ? `Captions describe <b>what's in</b> each picture, not the style, so the style gets attached to your trigger word <b>${esc(m.trigger)}</b>.`
-    : `Captions start with <b>${esc(m.trigger)}, ${esc(m.classword)}</b> and describe everything that <i>changes</i> between pictures (pose, outfit, background), but not the ${esc(m.classword)}'s permanent look, so that gets attached to the trigger word.`;
+  const K = kindOf(m);
+  $('#trCapHelp').innerHTML = K.help ? K.help(m)
+    : `Captions start with <b>${esc(capPrefix(m))}</b> and describe everything else in each picture, but not ${esc(K.learns)}, so that gets attached to the trigger word.`;
   $('#trCapHelp').innerHTML += m.family === 'qwen21'
     ? ' <br>For Qwen Image, captions are written as <b>plain sentences</b>.'
     : ' <br>For SDXL / Illustrious, captions are written as short <b>comma-separated tags</b>.';
@@ -765,7 +982,7 @@ async function autoCaption(all) {
   const model = $('#trCapModel').value;
   const m = proj.meta, name = proj.name;   // the project this run belongs to, even if you open another one
   const fmt = CAP_FORMAT[m.family] || CAP_FORMAT.sdxl;
-  const sys = CAP_SYS[m.kind](m.trigger, m.classword || '', fmt);
+  const sys = kindOf(m).cap(m.trigger, partOf(m)?.noun || m.classword || '', fmt, partOf(m));
   capping = true; markStarted('caption');
   const btn = all ? $('#trRecap') : $('#trAutoCap'); const label = btn.textContent; setLabel(btn, 'Stop');
   let n = 0, done = 0, stoppedFor = '';
@@ -782,7 +999,7 @@ async function autoCaption(all) {
         const b64 = await imageForModel(it.file, 1280);
         let cap = splitThink(await ollamaOnce(model, [{ role: 'system', content: sys }, { role: 'user', content: 'Caption this image.', images: [b64] }], { temperature: 0.3, maxTokens: fmt.tokens })).rest;
         cap = cap.replace(/^["'`\s]+|["'`\s]+$/g, '').replace(/^caption:\s*/i, '').replace(/\s*\n+\s*/g, ' ').trim();
-        const prefix = m.kind === 'style' ? m.trigger : `${m.trigger}, ${m.classword}`;
+        const prefix = capPrefix(m);
         if (!cap.toLowerCase().startsWith(m.trigger.toLowerCase())) cap = `${prefix}, ${cap}`;
         if (!hasCaption({ caption: cap }, m)) throw new Error('the model gave an empty caption (try again, or pick another model)');
         // Save first, retrying once on a connection hiccup; only then count it as captioned.
@@ -1043,44 +1260,12 @@ function renderRun(j) {
 }
 
 // ---- compare & keep
-// Short random test prompts: [sentence words, tags]. Qwen gets a plain sentence, SDXL/Illustrious gets tags;
-// the trigger word always comes first.
-// Short random test prompts, as ready-made scenes so subject and place always fit together:
-// [sentence words, tags]. Qwen gets the plain sentence, SDXL/Illustrious the tags; the trigger word comes first.
-const RP = {
-  // style LoRAs: a whole scene (any subject, so you can see the style carry over)
-  scenes: [['a fox curled up in a snowy forest', 'fox, snow, forest'], ['a young woman reading in a cozy cafe', '1girl, reading, cafe, indoors'],
-    ['an old man feeding pigeons in a park', 'old man, pigeons, park'], ['a sleepy cat on a sunny windowsill', 'cat, sleeping, windowsill, sunlight'],
-    ['a knight resting by a campfire at night', 'knight, armor, campfire, night'], ['a small dragon perched on a castle tower', 'dragon, castle, tower'],
-    ['a friendly robot watering flowers in a garden', 'robot, watering can, garden, flowers'], ['a steaming bowl of ramen on a wooden counter', 'ramen, food, wooden counter, steam'],
-    ['a lighthouse on a cliff at sunset', 'lighthouse, cliff, sunset, ocean'], ['a boy flying a kite on a windy beach', '1boy, kite, beach, wind'],
-    ['a bunny in a field of flowers', 'rabbit, flower field'], ['a vintage car on a rainy city street at night', 'car, vintage, city street, rain, night'],
-    ['a girl with an umbrella under cherry blossoms', '1girl, umbrella, cherry blossoms'], ['a cottage by a quiet lake in autumn', 'cottage, lake, autumn leaves']],
-  // character LoRAs: pose + place pairs that make sense together
-  doing: [['standing in a sunny park', 'standing, park, sunlight'], ['sitting on a bench in a park', 'sitting, bench, park'],
-    ['waving on a busy city street', 'waving, city street'], ['walking along the beach', 'walking, beach'],
-    ['reading a book in a library', 'reading, book, library'], ['smiling in a cozy cafe', 'smiling, cafe, indoors'],
-    ['looking back on a snowy street', 'looking back, snow, street'], ['holding a cup of tea in a bedroom', 'holding cup, tea, bedroom, indoors'],
-    ['relaxing in a flower field', 'sitting, flower field'], ['standing on a rooftop at night', 'standing, rooftop, night, city lights']],
-  objPlaces: [['on a wooden table', 'on table, wooden table'], ['on a shelf', 'shelf'], ['in the grass', 'grass'],
-    ['on a windowsill', 'windowsill'], ['in the snow', 'snow'], ['on a picnic blanket', 'picnic blanket']],
-  shots: [['full body', 'full body'], ['close-up', 'close-up'], ['upper body', 'upper body']],
-};
-const pick = a => a[Math.floor(Math.random() * a.length)];
+// A random test prompt: Qwen gets a plain sentence, SDXL/Illustrious tags. The trigger word comes first, then the
+// class word when the card uses one (as in the captions), then a scene from the card's list (TEACH, RP, PARTS).
 function randomTestPrompt() {
-  const m = proj.meta, qwen = m.family === 'qwen21', cls = (m.classword || '').trim();
-  const art = w => /^(a|an|the)\s/i.test(w) ? w : (/^[aeiou]/i.test(w) ? 'an ' : 'a ') + w;
-  let s, t;
-  if (m.kind === 'style') {
-    [s, t] = pick(RP.scenes);
-  } else if (m.kind === 'object') {
-    const pl = pick(RP.objPlaces);
-    s = `${art(cls || 'object')} ${pl[0]}`; t = `${cls || 'object'}, ${pl[1]}, no humans`;
-  } else {
-    const [dg, sh] = [pick(RP.doing), pick(RP.shots)];
-    s = `${art(cls || 'person')} ${dg[0]}, ${sh[0]}`; t = `${cls ? cls + ', ' : ''}${dg[1]}, ${sh[1]}`;
-  }
-  return (m.trigger ? `${m.trigger}, ` : '') + (qwen ? s : t);
+  const m = proj.meta, K = kindOf(m), [s, t] = K.test(m);
+  const lead = K.clsInScene ? m.trigger : capPrefix(m);
+  return (lead ? `${lead}, ` : '') + (m.family === 'qwen21' ? s : t);
 }
 $('#trCmpRandom').onclick = () => {
   const box = $('#trCmpPrompt'), before = box.value;
@@ -1233,12 +1418,12 @@ $('#trJudge').onclick = async () => {
   if (cells.length < 2) return toast('Render the comparison first. The AI judges the rendered images.');
   const m = proj.meta, refs = judgeRefs();
   if (!refs.length) return toast('This project has no training images to compare against.', { kind: 'warn' });
-  const focus = (m.focus || REVIEW_FOCUS[m.kind] || 'the overall look').trim();
+  const focus = (m.focus || focusOf(m) || 'the overall look').trim();
   // The prompt the rendered pictures were made with, even if the box has been edited since.
   const testPrompt = $('#trCmpGrid').dataset.prompt || $('#trCmpPrompt').value.trim();
   const edited = testPrompt !== $('#trCmpPrompt').value.trim();
   const model = $('#rvModel').value || pickVisionModel(LS.get('capModel', ''));
-  const sys = `You judge test images from different training versions of a LoRA (an add-on that teaches an image model a ${m.kind}${m.classword ? ': ' + m.classword : ''}).
+  const sys = `You judge test images from different training versions of a LoRA (an add-on that teaches an image model ${teachLine(m)}).
 The first ${refs.length} image(s) are REFERENCES from the training set and show the target look. What matters most: ${focus}.
 The LAST image is a TEST render made with this prompt: "${testPrompt}"
 Score the TEST image honestly on a 1-10 scale (use the whole scale, 5 = average):
