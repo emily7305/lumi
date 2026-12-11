@@ -413,6 +413,37 @@ FORWARD_REQ_HEADERS = ("Content-Type", "Accept")
 FORWARD_RESP_HEADERS = ("Content-Type", "Content-Disposition", "Cache-Control")
 
 
+_TEXT_REFUSED = {
+    "caption": "Lumi can't save this caption: it doesn't fit Lumi's content rules. The old caption was kept.",
+    "trigger": "Lumi can't use this trigger word: it doesn't fit Lumi's content rules. Pick another word.",
+    "classword": "Lumi can't use this word: it doesn't fit Lumi's content rules. Pick another word.",
+}
+
+
+def _training_text_problem(old, new, keys):
+    """Word check for new or changed LoRA training text. Returns a message to show, or None."""
+    for k in keys:
+        v = new.get(k)
+        if not isinstance(v, str) or v.strip() == str(old.get(k) or "").strip():
+            continue
+        if safety.picture_hit(v):
+            return _TEXT_REFUSED[k]
+    return None
+
+
+def _add_negative_to_shared_encoders(prompt_body):
+    """Some text encoders (Qwen Image) take the prompt and the negative prompt in one node. Add the safety
+    negative to their negative text, after the request has passed comfy_check."""
+    for node in (prompt_body.get("prompt") or {}).values():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        if not isinstance(inputs, dict):
+            continue
+        for k, v in list(inputs.items()):
+            if isinstance(v, str) and k.lower().startswith("negative") and re.search(r"prompt|text", k, re.I) \
+                    and safety.NEGATIVE not in v:
+                inputs[k] = (v + ", " if v.strip() else "") + safety.NEGATIVE
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.0"  # connection closes after each response -> easy streaming
 
@@ -794,7 +825,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         a = body.get("action")
         try:
             if a == "dataset_meta":
-                return self._json(200, trainer.save_dataset_meta(body["name"], body.get("meta", {})))
+                meta = body.get("meta", {})
+                problem = _training_text_problem(trainer._ds_meta(body["name"]), meta, ("trigger", "classword"))
+                if problem:
+                    return self._json(400, {"error": problem})
+                return self._json(200, trainer.save_dataset_meta(body["name"], meta))
             if a == "dataset_delete":
                 return self._json(200, {"freed": trainer.delete_dataset(body["name"], bool(body.get("with_runs")), DATA["services"])})
             if a == "dataset_rename":
@@ -822,8 +857,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return self._json(400, {"error": safety.PICTURE_MESSAGES[why]})
                 return self._json(200, {"file": trainer.add_image(body["name"], body.get("filename"), body["data"])})
             if a == "caption":
+                problem = _training_text_problem({"caption": trainer.get_caption(body["name"], body["file"])},
+                                                 {"caption": body.get("caption", "")}, ("caption",))
+                if problem:
+                    return self._json(400, {"error": problem})
                 trainer.set_caption(body["name"], body["file"], body.get("caption", "")); return self._json(200, {"ok": True})
             if a == "replace_image":
+                d = str(body["data"])
+                ok, why = safety.picture_check(base64.b64decode(d.split(",", 1)[1] if "," in d[:100] else d))
+                if not ok:
+                    return self._json(400, {"error": safety.PICTURE_MESSAGES[why]})
                 return self._json(200, {"real": trainer.replace_image(body["name"], body["file"], body["data"])})
             if a == "reject_images":
                 return self._json(200, {"moved": trainer.reject_images(body["name"], body.get("files") or [])})
@@ -860,6 +903,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     save_data(DATA)
                 return self._json(200, entry)
             if a == "lora_meta":
+                problem = _training_text_problem(DATA["loras"].get(body["file"]) or {}, body, ("trigger",))
+                if problem:
+                    return self._json(400, {"error": problem})
                 with _lock:
                     e = DATA["loras"].setdefault(body["file"], {"file": body["file"]})
                     e.update({k: body[k] for k in ("trigger", "family") if k in body})
@@ -1067,6 +1113,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 kind, cat = problem
                 msg = safety.PICTURE_MESSAGES["unchecked"] if cat == "unchecked" else safety.PICTURE_MESSAGES[kind]
                 return self._json(400, {"error": msg})
+            _add_negative_to_shared_encoders(pb)
             body = json.dumps(pb).encode()
         if method == "POST" and route == "/comfy/upload/image":
             raw = self._multipart_image(body)

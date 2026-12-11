@@ -432,13 +432,20 @@ async function validate(s) {
       catch (e) { return toastError("Couldn't check the project name", e), false; }
       if (exists) return fieldError($('#trName'), 'A project with that name already exists. Pick another name.');
     } else if (name !== proj.name) { $('#trName').value = proj.name; return fieldError($('#trName'), 'To rename a project, use Rename next to it in the list on the left.'); }
-    proj.name = name; proj.isNew = false; $('#trCancel').hidden = true;   // saved now: leave it from the project list
     // Anatomy: the part's name is the class word; cards without a class word save none
     const extra = { trigger: trig, classword: K.cls === 'part' ? PARTS[m.part].noun : K.cls === 'none' ? '' : cls };
     if (K.cls !== 'part' && m.part) m.part = '';   // dataset.json keeps keys it isn't sent, so clear it
     if (m.family === 'sdxl') extra.model = $('#trModel').value;
     else Object.assign(extra, { model: $('#qUnet').value, clip: $('#qClip').value, vae: $('#qVae').value });
-    await saveMeta(extra);
+    const before = { ...m }, wasNew = proj.isNew;
+    proj.name = name;
+    try { await saveMeta(extra); }
+    catch (e) {   // not saved: keep the words that were there before
+      proj.meta = before; if (wasNew) proj.name = null;
+      const field = /trigger word/i.test(e.message) ? $('#trTrigger') : /use this word/i.test(e.message) ? $('#trClass') : null;
+      return field ? fieldError(field, e.message) : (toastError("Couldn't save the project", e), false);
+    }
+    proj.isNew = false; $('#trCancel').hidden = true;   // saved now: leave it from the project list
     refreshSide();
     return true;
   }
@@ -967,9 +974,9 @@ window.trVisionChanged = () => {
 };
 $('#trCaps').addEventListener('change', async e => {
   const row = e.target.closest('.tr-cap'); if (!row) return;
-  const it = proj.images.find(i => i.file === row.dataset.f);
-  it.caption = e.target.value.trim();
-  await post('caption', { name: proj.name, file: it.file, caption: it.caption });
+  const it = proj.images.find(i => i.file === row.dataset.f), before = it.caption, cap = e.target.value.trim();
+  try { await post('caption', { name: proj.name, file: it.file, caption: cap }); it.caption = cap; }
+  catch (err) { e.target.value = before; toastError("Couldn't save the caption", err); }   // the saved caption stays
 });
 $('#trCaps').addEventListener('click', e => { if (e.target.matches('img[data-full]')) openLightbox(e.target.dataset.full, ''); });
 

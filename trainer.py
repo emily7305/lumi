@@ -241,6 +241,15 @@ def _ds_file(name, file):
     return p
 
 
+def get_caption(name, file):
+    p = _ds_file(name, file)
+    try:
+        with open(os.path.splitext(p)[0] + ".txt", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
 def set_caption(name, file, caption):
     p = _ds_file(name, file)
     with open(os.path.splitext(p)[0] + ".txt", "w", encoding="utf-8") as f:
