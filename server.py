@@ -481,6 +481,30 @@ def _add_negative_to_shared_encoders(prompt_body):
                 inputs[k] = (v + ", " if v.strip() else "") + safety.NEGATIVE
 
 
+def _input_pictures_problem(prompt_body):
+    """Pictures a workflow loads by name (edit and reference pictures) are checked again here, whether or not
+    they came in through Lumi's upload. Returns a PICTURE_MESSAGES key, or None."""
+    for node in (prompt_body.get("prompt") or {}).values():
+        if not isinstance(node, dict) or "LoadImage" not in str(node.get("class_type") or ""):
+            continue
+        for k, v in (node.get("inputs") or {}).items():
+            if k != "image" or not isinstance(v, str) or not v.strip():
+                continue
+            m = re.match(r"^(.*?)(?:\s*\[(input|output|temp)\])?$", v.strip())
+            path, kind = m.group(1), m.group(2) or "input"
+            sub, _, name = path.replace("\\", "/").rpartition("/")
+            url = f"{COMFY_URL}/view?" + urllib.parse.urlencode({"filename": name, "subfolder": sub, "type": kind})
+            try:
+                with urllib.request.urlopen(url, timeout=120) as r:
+                    raw = r.read()
+            except (urllib.error.URLError, OSError, ValueError):
+                return "unchecked"
+            ok, why = safety.picture_check(raw)
+            if not ok:
+                return why
+    return None
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.0"  # connection closes after each response -> easy streaming
 
@@ -1169,6 +1193,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 kind, cat = problem
                 msg = safety.PICTURE_MESSAGES["unchecked"] if cat == "unchecked" else safety.PICTURE_MESSAGES[kind]
                 return self._json(400, {"error": msg})
+            why = _input_pictures_problem(pb)
+            if why:
+                return self._json(400, {"error": safety.PICTURE_MESSAGES[why]})
             _add_negative_to_shared_encoders(pb)
             body = json.dumps(pb).encode()
         if method == "POST" and route == "/comfy/upload/image":
