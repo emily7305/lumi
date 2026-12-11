@@ -300,7 +300,8 @@ def generation_info(data):
         info["recipe"] = "kontext" if kontext_refs else "flux_dev" if any(
             isinstance(n, dict) and n.get("class_type") == "FluxGuidance" for n in g.values()) else "flux_schnell"
     types = {n.get("class_type") for n in g.values() if isinstance(n, dict)}
-    if info.get("recipe") == "zimage" and "ConditioningZeroOut" in types:   # Turbo has no negative prompt
+    if info.get("recipe") == "zimage" and ("ConditioningZeroOut" in types
+                                           or re.search(r"turbo", info["models"].get("image model") or "", re.I)):
         info["recipe"] = "zimage_turbo"
     if "checkpoint" in info["models"] and "ModelSamplingAuraFlow" in types:
         info["recipe"] = "lumina2"

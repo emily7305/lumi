@@ -1759,13 +1759,13 @@ const RECIPES = {
     note: 'Lumina 2 needs a short instruction before the prompt. Lumi adds it for you: the Neta one for Neta files, the standard one for others.' },
   [FLUX_DEV]: { label: 'FLUX.1 dev', family: 'flux1', kind: 'unet', tag: 'flux', guess: /flux.?1.?dev(?!.*kontext)/i, guidance: 3.5, noNeg: true,
     d: { steps: 20, cfg: 1, sampler: 'euler', scheduler: 'simple' }, files: fluxFiles(),
-    note: 'FLUX.1 ignores the negative prompt. Describe what you want in plain sentences.' },
+    note: 'FLUX.1 ignores the negative prompt unless Prompt strength is above 1. Describe what you want in plain sentences.' },
   [FLUX_SCHNELL]: { label: 'FLUX.1 schnell', family: 'flux1', kind: 'unet', tag: 'flux', guess: /schnell/i, noNeg: true,
     d: { steps: 4, cfg: 1, sampler: 'euler', scheduler: 'simple' }, files: fluxFiles(),
-    note: 'FLUX.1 schnell makes a picture in about 4 steps and ignores the negative prompt. FLUX.1 dev LoRAs work with it.' },
+    note: 'FLUX.1 schnell makes a picture in about 4 steps and ignores the negative prompt unless Prompt strength is above 1. FLUX.1 dev LoRAs work with it.' },
   [KONTEXT]: { label: 'FLUX.1 Kontext', family: 'kontext', kind: 'unet', tag: 'kontext', guess: /kontext/i, guidance: 2.5, noNeg: true, edit: true, refs: true,
     d: { steps: 20, cfg: 1, sampler: 'euler', scheduler: 'simple' }, files: fluxFiles(),
-    note: 'Kontext changes a picture you give it. Say what to change, e.g. \u201cmake it night\u201d. It ignores the negative prompt.' },
+    note: 'Kontext changes a picture you give it. Say what to change, e.g. \u201cmake it night\u201d. It ignores the negative prompt unless Prompt strength is above 1.' },
   [CHROMA]: { label: 'Chroma', family: 'chroma', kind: 'unet', tag: 'chroma', guess: /chroma/i,
     d: { steps: 26, cfg: 4, sampler: 'euler', scheduler: 'beta' },
     files: { clip1: { label: 'Text reader', hint: 'T5-XXL', guess: /t5xxl/i }, vae: { guess: /(^|[\\/])ae\.safetensors$|flux.*vae/i } },
@@ -1775,7 +1775,7 @@ const RECIPES = {
     note: 'Z-Image reads plain sentences and the negative prompt. It takes 30 to 50 steps.' },
   [ZTURBO]: { label: 'Z-Image Turbo', family: 'zimage', kind: 'unet', tag: 'zimage', guess: /z.?image.*turbo/i, shift: 3, clipType: 'lumina2', noNeg: true,
     d: { steps: 8, cfg: 1, sampler: 'res_multistep', scheduler: 'simple' }, files: zimageFiles(),
-    note: 'Z-Image Turbo makes a picture in about 8 steps and ignores the negative prompt. Z-Image LoRAs load into it.' },
+    note: 'Z-Image Turbo makes a picture in about 8 steps and ignores the negative prompt unless Prompt strength is above 1. Z-Image LoRAs load into it.' },
 };
 // SD 1.5 draws at about half the size of the others: switching between them moves the size along when it no longer fits.
 function fitSizeToRecipe(wf) {
@@ -1946,9 +1946,9 @@ $('#modelFold').addEventListener('toggle', () => LS.set('modelFoldOpen', $('#mod
 $('#modelFold').addEventListener('change', () => setTimeout(updateModelSummary));
 new MutationObserver(updateModelSummary).observe($('#loraRows'), { childList: true });
 function updateNegHint() {
-  const r = RECIPES[$('#wfSelect').value], noNeg = !!r?.noNeg;
-  const ignored = noNeg || isBuiltinWf($('#wfSelect').value) && +$('#cfg').value <= 1;
-  $('#negHint').textContent = noNeg ? `(${r.label.replace(/ (dev|schnell)$/, '')} doesn\u2019t use it)`
+  const r = RECIPES[$('#wfSelect').value];
+  const ignored = !!r && +$('#cfg').value <= 1;
+  $('#negHint').textContent = ignored && r.noNeg ? `(${r.label.replace(/ (dev|schnell)$/, '')} doesn\u2019t use it)`
     : ignored ? '(ignored while Prompt strength is 1; raise it under Fine-tune)' : '';
   $('#imgNeg').disabled = ignored;
 }
@@ -2224,16 +2224,17 @@ function updatePromptHelp() {
     : 'Describe the picture: what is in it, the light, the style';
 }
 // FLUX.1 dev / schnell, Chroma and Z-Image, after ComfyUI's own templates: an image model file, its text
-// encoders and the VAE. FLUX.1 and Z-Image Turbo have no real negative prompt (it is zeroed out).
+// encoders and the VAE. At prompt strength 1, FLUX.1 and Z-Image Turbo ignore the negative prompt, so it is
+// zeroed out. Above 1 it counts, so it gets a real text box (and with it the safety negative).
 function unetGraph(p) {
-  const r = RECIPES[p.wf], f = p.files || {};
+  const r = RECIPES[p.wf], f = p.files || {}, zeroNeg = r.noNeg && !(+p.cfg > 1);
   const g = {
     '1': { class_type: 'UNETLoader', inputs: { unet_name: f.unet, weight_dtype: 'default' } },
     '2': r.files.clip2 ? { class_type: 'DualCLIPLoader', inputs: { clip_name1: f.clip1, clip_name2: f.clip2, type: 'flux', device: 'default' } }
       : { class_type: 'CLIPLoader', inputs: { clip_name: f.clip1, type: r.clipType || r.family, device: 'default' } },
     '3': { class_type: 'VAELoader', inputs: { vae_name: f.vae } },
     '4': { class_type: 'CLIPTextEncode', inputs: { text: p.prompt, clip: ['2', 0] } },
-    '5': r.noNeg ? { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['4', 0] } }
+    '5': zeroNeg ? { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['4', 0] } }
       : { class_type: 'CLIPTextEncode', inputs: { text: p.negative, clip: ['2', 0] } },
     '6': { class_type: 'EmptySD3LatentImage', inputs: { width: p.width, height: p.height, batch_size: p.batch } },
     '7': { class_type: 'KSampler', inputs: { model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0], seed: p.seed, steps: p.steps, cfg: p.cfg, sampler_name: p.sampler, scheduler: p.scheduler, denoise: 1 } },
