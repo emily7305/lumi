@@ -75,6 +75,15 @@ def find_model(services_cfg, folder, filename):
     return None
 
 
+def _find_unet(services_cfg, name):
+    """A ComfyUI image model file (models/diffusion_models, or the older models/unet), or None."""
+    parts = re.split(r"[\\/]+", name or "")
+    if not name or os.path.isabs(name) or ".." in parts:
+        return None
+    rel = os.path.join(*parts)
+    return find_model(services_cfg, "diffusion_models", rel) or find_model(services_cfg, "unet", rel)
+
+
 def loras_dir(services_cfg):
     d = os.path.join(model_base_paths(services_cfg)[0], "loras")
     os.makedirs(d, exist_ok=True)
@@ -98,6 +107,12 @@ FAMILIES = {
     "pony": {"engine": "onetrainer", "label": "Pony Diffusion", "preset": "#sdxl 1.0 LoRA.json"},
     "noobai": {"engine": "onetrainer", "label": "NoobAI", "preset": "#sdxl 1.0 LoRA.json", "prediction": True},
     "sd15": {"engine": "onetrainer", "label": "SD 1.5", "preset": "#sd 1.5 LoRA.json", "resolution": 512},
+    # Image-model-only types: the image model is the ComfyUI diffusion_models file; the text encoders and VAE
+    # come from "repo" on Hugging Face (OneTrainer downloads them once). "unet" is what the file must look like.
+    "flux1": {"engine": "onetrainer", "label": "FLUX.1 dev", "preset": "#flux LoRA.json", "resolution": 768,
+              "repo": "black-forest-labs/FLUX.1-dev", "unet": "flux-dev"},
+    "chroma": {"engine": "onetrainer", "label": "Chroma", "preset": "#chroma LoRA 16GB.json", "resolution": 512,
+               "repo": "lodestones/Chroma1-HD", "unet": "chroma"},
     "qwen21": {"engine": "aitoolkit", "label": "Qwen Image 2.1"},
 }
 ENGINE_NAMES = {"onetrainer": "The SDXL trainer (OneTrainer)", "aitoolkit": "The Qwen Image trainer (ai-toolkit)"}
@@ -176,9 +191,56 @@ def lora_arch(path):
     return _ARCH_SS.get(str(meta.get("ss_base_model_version", "")).lower())
 
 
-def model_info(services_cfg, folder, name):
-    """What Lumi can tell from a model file ComfyUI lists (names may include subfolders)."""
+def unet_kind(path):
+    """What a single-file image model is, from its tensor names: "flux-dev", "flux-schnell", "chroma",
+    "scaled-fp8" (ComfyUI's scaled files, which the trainer can't read), "other", or None when unreadable."""
+    h = safetensors_header(path) if path and path.lower().endswith(".safetensors") else None
+    if h is None:
+        return None
+    keys = [k for k in h if k != "__metadata__"]
+    if any(k.endswith("scale_weight") or k == "scaled_fp8" for k in keys):
+        return "scaled-fp8"
+    if any("distilled_guidance_layer." in k for k in keys):
+        return "chroma"
+    if any("double_blocks." in k for k in keys):
+        return "flux-dev" if any("guidance_in." in k for k in keys) else "flux-schnell"
+    return "other"
+
+
+_UNET_PROBLEM = {
+    ("flux-dev", "flux-schnell"): "This is FLUX.1 schnell, which can't be trained. Pick the FLUX.1 dev file: "
+                                  "LoRAs made on dev also work with schnell.",
+    ("flux-dev", "chroma"): "This is a Chroma file. Pick a FLUX.1 dev file, or train a Chroma LoRA instead.",
+    ("chroma", "flux-dev"): "This is a FLUX.1 file. Pick a Chroma file, or train a FLUX.1 LoRA instead.",
+    ("chroma", "flux-schnell"): "This is a FLUX.1 file. Pick a Chroma file, or train a FLUX.1 LoRA instead.",
+}
+
+
+def unet_problem(family, path):
+    """Why the trainer can't use this image model file for this type, or "" when it can."""
+    want = FAMILIES.get(family, {}).get("unet")
+    if not want:
+        return ""
+    if not path:
+        return "The image model file wasn't found. Check again for files in step 1."
+    kind = unet_kind(path)
+    if kind == "scaled-fp8":
+        return (f"This file is a ComfyUI “scaled fp8” file, which the trainer can't read. Put the full-size "
+                f"{FAMILIES[family]['label']} file in ComfyUI's models/diffusion_models folder and pick that one instead.")
+    if kind is None and not path.lower().endswith(".safetensors"):
+        return "The trainer can only read .safetensors image model files. Pick one in step 1."
+    if kind in (None, want, "other"):
+        return ""   # unreadable or unfamiliar layouts are left to the trainer
+    return _UNET_PROBLEM.get((want, kind), "")
+
+
+def model_info(services_cfg, folder, name, family=""):
+    """What Lumi can tell from a model file ComfyUI lists (names may include subfolders). For an image model
+    (folder "diffusion_models") and a LoRA type, says why the trainer can't use it, if it can't."""
     parts = re.split(r"[\\/]+", name or "")
+    if folder == "diffusion_models" and family in FAMILIES and name and ".." not in parts and not os.path.isabs(name):
+        path = _find_unet(services_cfg, name)
+        return {"problem": unet_problem(family, path) if path else ""}
     if folder not in ("checkpoints", "loras") or not name or os.path.isabs(name) or ".." in parts \
             or not name.lower().endswith(".safetensors"):
         raise TrainError("Unknown model file.")
@@ -595,6 +657,10 @@ def plan_settings(engine, n_images, strength="balanced", overrides=None, family=
         s = {"epochs": max(4, round(10 * k)), "batch_size": 2 if n_images >= 12 else 1, "learning_rate": 1e-4,
              "rank": 32, "alpha": 16, "resolution": 1024,
              "precision": "bf16", "optimizer": "adamw", "flip": False, "random_crop": True}
+        if FAMILIES.get(family, {}).get("unet"):   # FLUX.1 and Chroma: one picture at a time, more passes
+            s.update({"epochs": min(80, max(8, round(1000 * k / max(1, n_images)))), "batch_size": 1,
+                      "rank": 16, "alpha": 16})
+            s["save_every"] = max(1, round(s["epochs"] / 10))   # about ten versions to compare
         if FAMILIES.get(family, {}).get("prediction"):
             s["prediction"] = "auto"   # auto | eps | v (NoobAI comes in both kinds)
         if FAMILIES.get(family, {}).get("resolution"):
@@ -638,7 +704,7 @@ def _onetrainer_config(job, ds_dir, model_path, s):
         "samples": [], "tensorboard": False, "continue_last_backup": False,
         "epochs": int(s["epochs"]), "batch_size": int(s["batch_size"]), "learning_rate": float(s["learning_rate"]),
         "lora_rank": int(s["rank"]), "lora_alpha": float(s["alpha"]), "resolution": str(s["resolution"]),
-        "save_every": 1, "save_every_unit": "EPOCH", "save_skip_first": 0,
+        "save_every": int(s.get("save_every", 1)), "save_every_unit": "EPOCH", "save_skip_first": 0,
         # One rolling backup (LoRA + optimizer state), refreshed after every pass and at the end, so a
         # finished or stopped run can be continued later. Older ones are pruned to keep disk use small.
         "backup_after": 1, "backup_after_unit": "EPOCH", "backup_before_save": True,
@@ -650,6 +716,10 @@ def _onetrainer_config(job, ds_dir, model_path, s):
     opt = {"adamw": "ADAMW", "adamw8bit": "ADAMW_8BIT", "adafactor": "ADAFACTOR", "prodigy": "PRODIGY"}.get(s.get("optimizer", "adamw"), "ADAMW")
     cfg.setdefault("optimizer", {})["optimizer"] = opt
     cfg["optimizer"]["fused"] = opt == "ADAMW"          # fused kernels only exist for plain AdamW
+    repo = FAMILIES.get(job["family"], {}).get("repo")
+    if repo:   # text encoders and VAE from Hugging Face, the image model from the ComfyUI file
+        cfg["base_model_name"] = repo
+        cfg["transformer"] = {"model_name": model_path}
     if "prediction" in job:   # v-prediction checkpoints (some NoobAI) also use zero terminal SNR
         cfg["force_v_prediction"] = cfg["rescale_noise_scheduler_to_zero_terminal_snr"] = job["prediction"] == "v"
     concept = dict(cfg["concepts"][0]) if cfg.get("concepts") else {}
@@ -821,8 +891,14 @@ def start_job(data, services_cfg, req):
         os.makedirs(job["dir"], exist_ok=True)
         s = plan_settings(engine, len(imgs), req.get("strength", "balanced"), req.get("overrides"), family)
         job["settings"] = s
-        if engine == "onetrainer":
+        if engine == "onetrainer" and FAMILIES[family].get("unet"):
+            model_path = _find_unet(services_cfg, req.get("model", ""))
+            why = unet_problem(family, model_path)
+            if why:
+                raise TrainError(why)
+        elif engine == "onetrainer":
             model_path = find_model(services_cfg, "checkpoints", req.get("model", ""))
+        if engine == "onetrainer":
             if not model_path:
                 raise TrainError(f"Checkpoint not found: {req.get('model')}")
             job["base_model"] = req.get("model")

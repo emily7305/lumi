@@ -1,7 +1,7 @@
 /* Lumi, Train LoRA tab: a 5-step wizard around trainer.py.
    Uses helpers from app.js: $, $$, esc, api, LS, models, comfy, gallery, ollamaOnce, splitThink, generateImages,
    openLightbox, loadLoraList, studioLoras, imgLoras, showView, STUDIO_TOKEN, QWEN, BUILTIN, MODEL_TYPES, RECIPES,
-   recipeForFamily. */
+   recipeForFamily, recipeFilesFor. */
 'use strict';
 (() => {
 
@@ -12,16 +12,27 @@ let plan = null;
 let poll = 0;
 const dims = {};          // file -> [w, h]
 // The model types a LoRA can be trained for, in card order. files: 'ckpt' trains from one checkpoint file,
-// 'qwen' from the Qwen Image files picked on the Images tab. eng: the trainer (trainer.py FAMILIES).
+// 'unet' from one image model file (the trainer fetches the rest once: dl), 'qwen' from the Qwen Image files
+// picked on the Images tab. eng: the trainer (trainer.py FAMILIES). speed: time per step next to SDXL at
+// 1024 px; load: extra seconds to load the model. prose: captions and test prompts in plain sentences.
 const TRAIN_TYPES = {
   sdxl: { blurb: 'Best for anime & illustration. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /illustrious/i },
   pony: { blurb: 'Cartoon and anime styles, with score tags. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /pony/i },
   noobai: { blurb: 'Anime, knows many characters. Standard or v-prediction. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /noob/i },
   sd15: { blurb: 'Older and light, with many styles to build on. Fastest: ~3–8 min.', eng: 'onetrainer', files: 'ckpt', guess: /sd[-_ ]?v?1[-_.]?5|sd15/i, speed: 0.35 },
-  qwen21: { blurb: 'Photoreal, text, complex scenes. Slower: ~1–3 h. Weaker at anime styles.', eng: 'aitoolkit', files: 'qwen' },
+  flux1: { blurb: 'Photoreal and art, follows long prompts. Works with FLUX.1 dev and schnell. Slow: ~1–2 h.', eng: 'onetrainer', files: 'unet',
+    guess: /flux.?1.?dev(?!.*kontext)/i, speed: 2.5, load: 300, prose: true,
+    dl: 'FLUX.1 dev\u2019s text readers and colour decoder from Hugging Face (black-forest-labs/FLUX.1-dev), about 10 GB.',
+    dlNote: 'Before you start, accept the licence on that Hugging Face page and put your Hugging Face token in the Hugging Face Token box on OneTrainer\u2019s model tab.' },
+  chroma: { blurb: 'Built on FLUX.1, open to many styles. Slower: ~30–60 min.', eng: 'onetrainer', files: 'unet',
+    guess: /chroma/i, speed: 1, load: 240, prose: true,
+    dl: 'Chroma\u2019s text reader and colour decoder from Hugging Face (lodestones/Chroma1-HD), about 10 GB.' },
+  qwen21: { blurb: 'Photoreal, text, complex scenes. Slower: ~1–3 h. Weaker at anime styles.', eng: 'aitoolkit', files: 'qwen', prose: true },
 };
 const FAM = Object.fromEntries(Object.keys(TRAIN_TYPES).map(f => [f, MODEL_TYPES[f].label]));
 const ckptFam = f => TRAIN_TYPES[f]?.files === 'ckpt';
+const unetFam = f => TRAIN_TYPES[f]?.files === 'unet';
+const fileFam = f => ckptFam(f) || unetFam(f);   // trains from the one file picked in step 1
 const byEpochs = f => TRAIN_TYPES[f]?.eng === 'onetrainer';   // OneTrainer counts passes; ai-toolkit counts steps
 const imgUrl = f => `/api/train/img/${encodeURIComponent(proj.name)}/${encodeURIComponent(f)}?t=${encodeURIComponent(STUDIO_TOKEN)}`;
 const THUMB_W = 384;   // width of the small cached previews in grids; the lightbox still opens the full picture
@@ -349,8 +360,8 @@ $('#trLoras').onclick = async e => {
   LS.set('imgLoras', imgLoras);
   const fam = studioLoras[it.dataset.l]?.family;
   showView('image');
-  if (fam && fam !== 'qwen21' && imgMode === 'edit') setImgMode('create');   // image editing only exists for Qwen
   const wf = recipeForFamily(fam);
+  if (fam && imgMode === 'edit' && !RECIPES[wf]?.edit) setImgMode('create');   // only some recipes can edit
   if (wf && $('#wfSelect').value !== wf) { $('#wfSelect').value = wf; $('#wfSelect').onchange(); }
   loadLoraList();
 };
@@ -440,6 +451,11 @@ async function validate(s) {
     if (K.cls === 'need' && !cls) return fieldError($('#trClass'), K.clsMsg);
     if (!m.family) return fieldError($('#trFamily'), 'Pick the image model to train for.');
     if (ckptFam(m.family) && !$('#trModel').value) return fieldError($('#trModel'), 'Pick a base checkpoint.');
+    if (unetFam(m.family) && !$('#trModel').value) return fieldError($('#trModel'), 'Pick the image model file to train on.');
+    if (unetFam(m.family)) {   // a file the trainer can't read is caught here, not after the download
+      const why = await unetProblem(m.family, $('#trModel').value);
+      if (why) return fieldError($('#trModel'), why);
+    }
     if (proj.isNew) {
       let exists = false;
       try { exists = (await api('/api/train/datasets')).datasets.some(d => d.name === name); }
@@ -449,7 +465,7 @@ async function validate(s) {
     // Anatomy: the part's name is the class word; cards without a class word save none
     const extra = { trigger: trig, classword: K.cls === 'part' ? PARTS[m.part].noun : K.cls === 'none' ? '' : cls };
     if (K.cls !== 'part' && m.part) m.part = '';   // dataset.json keeps keys it isn't sent, so clear it
-    if (ckptFam(m.family)) extra.model = $('#trModel').value;
+    if (fileFam(m.family)) extra.model = $('#trModel').value;
     else Object.assign(extra, { model: $('#qUnet').value, clip: $('#qClip').value, vae: $('#qVae').value });
     const before = { ...m }, wasNew = proj.isNew;
     proj.name = name;
@@ -500,8 +516,23 @@ window.comfyListsChanged = () => {
   if (!proj || $('#trModelBox').hidden) return;
   const cur = $('#trModel').value;
   renderStep1();
-  if (cur && comfy.ckpts.includes(cur)) $('#trModel').value = cur;
+  if (cur && [...$('#trModel').options].some(o => o.value === cur)) $('#trModel').value = cur;
 };
+// Why the trainer can't use an image model file for this type ('' when it can, or when Lumi can't tell).
+async function unetProblem(fam, file) {
+  if (!file) return '';
+  try { return (await api(`/api/train/model_info?folder=diffusion_models&family=${encodeURIComponent(fam)}&name=${encodeURIComponent(file)}`)).problem || ''; }
+  catch { return ''; }
+}
+async function updateModelHint() {
+  const fam = proj?.meta.family, file = $('#trModel').value, el = $('#trModelHint');
+  el.hidden = true; el.textContent = '';
+  if (!unetFam(fam) || !file) return;
+  const why = await unetProblem(fam, file);
+  if (proj?.meta.family !== fam || $('#trModel').value !== file) return;
+  el.hidden = !why; el.textContent = why;
+}
+$('#trModel').addEventListener('change', updateModelHint);
 function renderStep1() {
   const m = proj.meta;
   const K = TEACH[m.kind];
@@ -512,12 +543,15 @@ function renderStep1() {
   $('#trPartBox').hidden = K?.cls !== 'part';
   $('#trPart').value = PARTS[m.part] ? m.part : '';
   $('#trName').disabled = !proj.isNew;
-  $('#trModelBox').hidden = !ckptFam(m.family);
-  const ck = comfy.ckpts || [];
-  $('#trModel').innerHTML = ck.map(c => `<option>${esc(c)}</option>`).join('') || '<option value="">(no checkpoints found. Is ComfyUI running?)</option>';
+  $('#trModelBox').hidden = !fileFam(m.family);
+  const unet = unetFam(m.family), ck = (unet ? comfy.unets : comfy.ckpts) || [];
+  $('#trModelLabel').innerHTML = unet ? 'Image model <span class="muted">(diffusion model)</span>' : 'Base checkpoint';
+  $('#trModel').innerHTML = ck.map(c => `<option>${esc(c)}</option>`).join('')
+    || `<option value="">(no ${unet ? 'image model files' : 'checkpoints'} found. Is ComfyUI running?)</option>`;
   const guess = TRAIN_TYPES[m.family]?.guess || /illustrious/i;
   const want = m.model && ck.includes(m.model) ? m.model : ck.find(c => guess.test(c)) || ck[0];
   if (want) $('#trModel').value = want;
+  updateModelHint();
 }
 
 // ==== AI notes
@@ -967,6 +1001,8 @@ function hasCaption(i, m = proj.meta) {
 // language model), while Illustrious/SDXL was trained on comma-separated tags.
 const CAP_FORMAT = {
   qwen21: { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160 },
+  flux1: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },   // FLUX.1 and Chroma read T5: sentences
+  chroma: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
   sdxl: { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160 },
 };
 function renderStep3() {
@@ -974,8 +1010,8 @@ function renderStep3() {
   const K = kindOf(m);
   $('#trCapHelp').innerHTML = K.help ? K.help(m)
     : `Captions start with <b>${esc(capPrefix(m))}</b> and describe everything else in each picture, but not ${esc(K.learns)}, so that gets attached to the trigger word.`;
-  $('#trCapHelp').innerHTML += m.family === 'qwen21'
-    ? ' <br>For Qwen Image, captions are written as <b>plain sentences</b>.'
+  $('#trCapHelp').innerHTML += TRAIN_TYPES[m.family]?.prose
+    ? ` <br>For ${esc(MODEL_TYPES[m.family].label)}, captions are written as <b>plain sentences</b>.`
     : ' <br>For SDXL / Illustrious, captions are written as short <b>comma-separated tags</b>.';
   const sel = $('#trCapModel'), want = LS.get('capModel', '');
   sel.innerHTML = models.map(modelOption).join('');
@@ -1056,7 +1092,8 @@ const fmtDur = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s /
 function estimate(p, n) {
   if (byEpochs(proj.meta.family)) {   // speed: how much quicker a step is than SDXL at 1024 px
     const steps = Math.ceil(n / p.batch_size) * p.epochs, k = TRAIN_TYPES[proj.meta.family]?.speed || 1;
-    return [steps, steps * 1.9 * k * (p.batch_size / 2) + 60, steps * 2.4 * k + 120];
+    const load = TRAIN_TYPES[proj.meta.family]?.load || 0;   // FLUX.1 and Chroma take minutes to load
+    return [steps, steps * 1.9 * k * (p.batch_size / 2) + 60 + load, steps * 2.4 * k + 120 + load];
   }
   // measured on a 16 GB card (low-VRAM mode): ~1.15 s/step at 512 px; 1024 px is roughly 3x slower
   const big = !Array.isArray(p.resolution) || Math.max(...p.resolution) >= 1024;
@@ -1070,13 +1107,15 @@ async function renderStep4() {
   const [steps, lo, hi] = estimate(plan, proj.images.length);
   const sd = byEpochs(m.family);
   $('#trPlan').innerHTML = `Training <b>${esc(FAM[m.family] || m.family)}</b> on <b>${proj.images.length}</b> images with trigger <b>${esc(m.trigger)}</b>.<br>
-    ${sd ? `<b>${plan.epochs}</b> passes over your images (~${steps} steps), saving a version after each pass.`
+    ${sd ? `<b>${plan.epochs}</b> passes over your images (~${steps} steps), saving a version ${plan.save_every > 1 ? `every <b>${plan.save_every}</b> passes` : 'after each pass'}.`
          : `<b>${plan.steps}</b> steps, saving a version every <b>${plan.save_every}</b> steps.`}<br>
-    Estimated time: <b>${fmtDur(lo)} – ${fmtDur(hi)}</b>${sd ? '' : ' (includes about 4 min to load Qwen and cache your images)'}.`;
+    Estimated time: <b>${fmtDur(lo)} – ${fmtDur(hi)}</b>${!sd ? ' (includes about 4 min to load Qwen and cache your images)'
+      : TRAIN_TYPES[m.family]?.load ? ` (includes about ${Math.round(TRAIN_TYPES[m.family].load / 60)} min to load ${esc(MODEL_TYPES[m.family].label)} and cache your images)` : ''}.`;
   // Every setting the trainer accepts, with plain-language labels. kind: num | sel | chk | res
   const opt = (v, l) => `<option value="${v}">${l}</option>`;
   const F = sd ? [
     ['epochs', 'Passes (epochs)', 'num', 1],
+    ...('save_every' in plan ? [['save_every', 'Save a version every N passes', 'num', 1]] : []),
     ['batch_size', 'Batch size', 'num', 1],
     ['learning_rate', 'Learning rate', 'num', 0.00001],
     ['rank', 'Rank (capacity)', 'num', 4],
@@ -1135,7 +1174,7 @@ async function renderStep5() {
   if (!job || job.status === 'error') {
     const m = proj.meta;
     if (!plan) plan = await post('plan', { family: m.family, images: proj.images.length, strength: m.strength || 'balanced' });
-    $('#trSummary').innerHTML = `<b>${esc(proj.name)}</b> · ${esc(FAM[m.family] || m.family)}${ckptFam(m.family) ? ' · ' + esc(m.model || '') : ''}<br>
+    $('#trSummary').innerHTML = `<b>${esc(proj.name)}</b> · ${esc(FAM[m.family] || m.family)}${fileFam(m.family) ? ' · ' + esc(m.model || '') : ''}<br>
       ${proj.images.length} images · ${proj.images.filter(i => hasCaption(i)).length} captioned · trigger <b>${esc(m.trigger)}</b> · ${esc((m.strength || 'balanced').replace('_', ' '))}` +
       (job?.status === 'error' ? `<div class="mt-2 pre-wrap err" data-asset="A031">Problem: the last attempt failed: ${esc(job.error || '')}</div>` : '');
   }
@@ -1144,7 +1183,12 @@ async function renderStep5() {
   renderRuns(job);
 }
 $('#trGo').onclick = async () => {
-  const m = proj.meta;
+  const m = proj.meta, dl = TRAIN_TYPES[m.family]?.dl;
+  if (dl && !LS.get('trDownloadOk', {})[m.family]) {
+    if (!await askConfirm(`The first ${MODEL_TYPES[m.family].label} run downloads ${dl} The trainer keeps these files, so later runs skip this. Your image model file from ComfyUI is used as it is.${TRAIN_TYPES[m.family].dlNote ? ' ' + TRAIN_TYPES[m.family].dlNote : ''}`,
+      { title: 'Download before the first run', ok: 'Download and start' })) return;
+    LS.set('trDownloadOk', { ...LS.get('trDownloadOk', {}), [m.family]: true });
+  }
   const btn = $('#trGo'); btn.disabled = true; setLabel(btn, 'Starting…');
   try {
     const job = await post('start', { dataset: proj.name, family: m.family, model: m.model, clip: m.clip, vae: m.vae,
@@ -1294,7 +1338,7 @@ function renderRun(j) {
 function randomTestPrompt() {
   const m = proj.meta, K = kindOf(m), [s, t] = K.test(m);
   const lead = K.clsInScene ? m.trigger : capPrefix(m);
-  return (lead ? `${lead}, ` : '') + (m.family === 'qwen21' ? s : t);
+  return (lead ? `${lead}, ` : '') + (TRAIN_TYPES[m.family]?.prose ? s : t);
 }
 $('#trCmpRandom').onclick = () => {
   const box = $('#trCmpPrompt'), before = box.value;
@@ -1386,6 +1430,8 @@ $('#trCompare').onclick = async () => {
       ? { wf: BUILTIN, ckpt: m.model, steps: 28, cfg: 6, sampler: 'dpmpp_2m', scheduler: 'karras', negative: 'lowres, bad anatomy, blurry, watermark, text' }
       : ckptFam(m.family)   // Pony, NoobAI: that recipe's own settings and tags, and the run's prediction type
       ? { wf, ckpt: j.base_model || m.model, steps: d.steps, cfg: d.cfg, sampler: d.sampler, scheduler: d.scheduler, pred: j.prediction || 'auto', negative: 'lowres, bad anatomy, blurry, watermark, text' }
+      : unetFam(m.family)   // FLUX.1, Chroma: the trained image model with the helper files from the Images tab
+      ? { wf, files: { ...recipeFilesFor(wf), unet: j.base_model || m.model }, steps: d.steps, cfg: d.cfg, sampler: d.sampler, scheduler: d.scheduler, negative: '' }
       : { wf: QWEN, unet: m.model || $('#qUnet').value, clip: m.clip || $('#qClip').value, vae: m.vae || $('#qVae').value, steps: 25, cfg: 1, sampler: 'euler', scheduler: 'simple', negative: '' };
     const prompt = $('#trCmpPrompt').value.trim(), strength = +$('#trCmpStrength').value, seed = +$('#trCmpSeed').value || 42;
     const grid = $('#trCmpGrid');

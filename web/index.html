@@ -352,7 +352,6 @@
             <label for="ckpt">Art model <span class="muted">(checkpoint)</span></label>
             <div class="pick-row"><select id="ckpt" class="input"></select>
               <button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for art models" aria-label="Check again for art models">Check again</button></div>
-            <p class="field-hint" id="recipeNote" hidden></p>
           </div>
           <div id="qwenOpts">
             <label for="qUnet">Image model</label>
@@ -366,6 +365,21 @@
               <select id="qVae" class="input"></select>
             </details>
           </div>
+          <div id="unetOpts" hidden>
+            <label for="uUnet">Image model <span class="muted">(diffusion model)</span></label>
+            <div class="pick-row"><select id="uUnet" class="input"></select>
+              <button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for image model files" aria-label="Check again for image model files">Check again</button></div>
+            <details class="sub-fold" id="unetFiles">
+              <summary>Helper files <span id="unetFilesSummary" class="muted"></span></summary>
+              <label for="uClip1" id="uClip1Label">Text reader</label>
+              <select id="uClip1" class="input"></select>
+              <div id="uClip2Box"><label for="uClip2" id="uClip2Label">Text reader 2</label>
+                <select id="uClip2" class="input"></select></div>
+              <label for="uVae">Colour decoder <span class="muted">(VAE)</span></label>
+              <select id="uVae" class="input"></select>
+            </details>
+          </div>
+          <p class="field-hint" id="recipeNote" hidden></p>
           <div id="loraBox">
             <label>LoRAs <span class="muted">(little add-ons that teach a character or a style)</span></label>
             <div id="loraRows"></div>
@@ -605,7 +619,8 @@
             </div>
             <h3 class="mt-5">Which image model?</h3>
             <div class="cards" id="trFamily"></div>   <!-- drawn from TRAIN_TYPES in train.js -->
-            <div id="trModelBox" class="w-narrow"><label for="trModel">Base checkpoint</label><div class="pick-row"><select id="trModel" class="input"></select><button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for checkpoints" aria-label="Check again for checkpoints">Check again</button></div></div>
+            <div id="trModelBox" class="w-narrow"><label for="trModel" id="trModelLabel">Base checkpoint</label><div class="pick-row"><select id="trModel" class="input"></select><button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for model files" aria-label="Check again for model files">Check again</button></div>
+              <p class="field-hint" id="trModelHint" hidden></p></div>
             <div class="tr-nav"><button id="trCancel" class="btn ghost" type="button" hidden title="Leave this new project without saving it">Cancel</button><span></span><button class="btn primary" data-next>Next: add images</button></div>
           </div>
 

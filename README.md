@@ -44,6 +44,10 @@ Drop each file into the right place:
 - **LoRAs** go in `models\loras`.
 - **Qwen Image** needs three files: the model in `models\diffusion_models`, the text encoder in
   `models\text_encoders`, and the VAE in `models\vae`.
+- **FLUX.1 dev, FLUX.1 schnell and FLUX.1 Kontext** each need the model in `models\diffusion_models`, plus two text
+  encoders in `models\text_encoders` (`clip_l` and a `t5xxl` file) and the FLUX VAE (`ae.safetensors`) in `models\vae`.
+  The three share the text encoders and VAE. Kontext changes a picture you give it, so it also shows up under **Edit**.
+- **Chroma** needs the model in `models\diffusion_models`, a `t5xxl` text encoder and the FLUX VAE.
 
 Restart ComfyUI once you've added them, and they'll show up in the Images tab. Any LoRA you train in Lumi lands in
 `loras` on its own.
@@ -148,7 +152,8 @@ Type `/` to see built-in commands like `/review` and `/explain`.
 
 Train an image model on a character, style, object, outfit, hairstyle, pose, expression, body part, place, camera look or lighting look in five steps:
 
-1. Choose what to teach and pick a model type (Illustrious / SDXL, Pony, NoobAI, SD 1.5 or Qwen Image).
+1. Choose what to teach and pick a model type (Illustrious / SDXL, Pony, NoobAI, SD 1.5, FLUX.1, Chroma or Qwen
+   Image).
 2. Add 15 to 40 training pictures.
 3. Review the captions. A chat model writes them for you, and you can edit any of them.
 4. Pick **Light**, **Balanced**, or **Strong** (Lumi estimates how long it will take).
@@ -158,7 +163,14 @@ The trainers aren't bundled with Lumi. Install the one you need once:
 
 - **SDXL:** Download [OneTrainer](https://github.com/Nerogar/OneTrainer) into `tools\OneTrainer` inside the Lumi folder
   and run its `install.bat`. Train once in OneTrainer itself with an SDXL model so Lumi has baseline settings to work
-  from. Pony, NoobAI and SD 1.5 use the same install and start from OneTrainer's own LoRA presets instead.
+  from. Pony, NoobAI, SD 1.5, FLUX.1 and Chroma use the same install and start from OneTrainer's own LoRA presets
+  instead.
+- **FLUX.1 and Chroma:** These train on the model file you already have in ComfyUI. The first run also downloads that
+  model's text encoders and VAE from Hugging Face (about 10 GB), and Lumi asks before it starts. FLUX.1 trains on the
+  dev file only, and the LoRAs also work with schnell. For FLUX.1 dev, log in to Hugging Face, accept the licence on
+  the FLUX.1-dev page, and paste your Hugging Face token into the **Hugging Face Token** box on OneTrainer's model tab
+  once (OneTrainer keeps it in its `secrets.json`, and Lumi's runs use it too). ComfyUI's "scaled fp8" model files
+  can't be used for training: Lumi says so in step 1. Kontext can't be trained, but downloaded Kontext LoRAs work.
 - **Qwen Image:** Download [ai-toolkit](https://github.com/ostris/ai-toolkit) into `tools\ai-toolkit` inside the Lumi
   folder and follow its Windows install steps.
 

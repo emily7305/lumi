@@ -243,6 +243,18 @@ def generation_info(data):
     info = {"found": True, "loras": [], "models": {}}
     links = lambda v: isinstance(v, list)
     blank_canvas = False   # an empty latent means a new picture, even when reference images guide it
+    # Text nodes that feed a sampler's positive input, also through nodes in between (FLUX.1 guidance, Kontext)
+    pos_nodes = set()
+
+    def upstream(link):
+        if links(link) and link and link[0] not in pos_nodes and isinstance(g.get(link[0]), dict):
+            pos_nodes.add(link[0])
+            for v in (g[link[0]].get("inputs") or {}).values():
+                upstream(v)
+    for m in g.values():
+        if isinstance(m, dict) and isinstance(m.get("inputs"), dict):
+            upstream(m["inputs"].get("positive"))
+    kontext_refs = 0
     for nid, n in g.items():
         ct, ins = n.get("class_type", ""), n.get("inputs", {})
         if ct in ("KSampler", "KSamplerAdvanced"):
@@ -258,8 +270,7 @@ def generation_info(data):
                 info["edit_refs"] = len(refs)
         elif ct == "CLIPTextEncode" and isinstance(ins.get("text"), str):
             # the positive one feeds a sampler's "positive" input
-            is_pos = any(links(m.get("inputs", {}).get("positive")) and m["inputs"]["positive"][0] == nid for m in g.values())
-            info["prompt" if is_pos else "negative"] = ins["text"]
+            info["prompt" if nid in pos_nodes else "negative"] = ins["text"]
         elif ct in ("EmptyLatentImage", "EmptySD3LatentImage") and not links(ins.get("width")):
             info["width"], info["height"], info["batch"] = ins.get("width"), ins.get("height"), ins.get("batch_size")
             blank_canvas = True
@@ -267,6 +278,14 @@ def generation_info(data):
             info["models"]["image model"] = ins.get("unet_name")
         elif ct == "CLIPLoader":
             info["models"]["text encoder"] = ins.get("clip_name")
+            if ins.get("type") == "chroma":
+                info["recipe"] = "chroma"
+        elif ct == "DualCLIPLoader":
+            info["models"]["text encoder"], info["models"]["text encoder 2"] = ins.get("clip_name1"), ins.get("clip_name2")
+            if ins.get("type") == "flux":
+                info.setdefault("recipe", "flux")
+        elif ct == "ReferenceLatent":
+            kontext_refs += 1
         elif ct == "VAELoader":
             info["models"]["vae"] = ins.get("vae_name")
         elif ct == "CheckpointLoaderSimple":
@@ -275,6 +294,11 @@ def generation_info(data):
         import struct
         if data[12:16] == b"IHDR":
             info["width"], info["height"] = struct.unpack(">II", data[16:24])
+    if info.get("recipe") == "flux":   # Lumi's FLUX.1 dev recipe sets the guidance; schnell has none
+        info["recipe"] = "kontext" if kontext_refs else "flux_dev" if any(
+            isinstance(n, dict) and n.get("class_type") == "FluxGuidance" for n in g.values()) else "flux_schnell"
+    if kontext_refs:
+        info["edit_refs"] = kontext_refs
     if info.get("edit_refs") and blank_canvas:
         info["refs"] = info.pop("edit_refs")
     info["mode"] = "edit" if info.get("edit_refs") else "create"
@@ -686,7 +710,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                                         "job": trainer.current(), "loras_dir": trainer.loras_dir(DATA["services"])})
             if sub == "model_info":
                 q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
-                return self._json(200, trainer.model_info(DATA["services"], q.get("folder", [""])[0], q.get("name", [""])[0]))
+                return self._json(200, trainer.model_info(DATA["services"], q.get("folder", [""])[0], q.get("name", [""])[0],
+                                                                  q.get("family", [""])[0]))
             if sub == "datasets":
                 return self._json(200, {"datasets": trainer.list_datasets()})
             if sub.startswith("dataset/"):
