@@ -2142,7 +2142,7 @@ $('#presetDel').onclick = () => {
 };
 renderPresets('');
 
-// Checkpoint recipes (SDXL, Pony, NoobAI). p.pred: 'v' or 'eps' to set the prediction type; anything else leaves
+// Checkpoint recipes (SDXL, Pony, NoobAI, SD 1.5, SD 3.5, Lumina 2). p.pred: 'v' or 'eps' to set the prediction type; anything else leaves
 // it to ComfyUI, which reads the same v_pred key from the file.
 function builtinGraph(p) {
   const r = RECIPES[p.wf] || RECIPES[BUILTIN];
@@ -2156,7 +2156,7 @@ function builtinGraph(p) {
     '9': { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },   // server saves it to your output folder
   };
   if (r.latent === 'sd3') g['5'].class_type = 'EmptySD3LatentImage';   // 16-channel models
-  if (r.lead) {   // the model's own instruction goes first; your prompt follows it
+  if (r.lead) {   // the model's own instruction goes first, then the prompt
     const L = r.lead(p.ckpt);
     g['6'].inputs.text = L.pos + g['6'].inputs.text; g['7'].inputs.text = L.neg + g['7'].inputs.text;
   }
@@ -3040,7 +3040,7 @@ function useImageSettings(i) {
     else if (!own && (!isCkptWf($('#wfSelect').value) || RECIPES[$('#wfSelect').value].latent)) { $('#wfSelect').value = BUILTIN; $('#wfSelect').onchange(); }
     if ([...$('#ckpt').options].some(o => o.value === m.checkpoint)) { $('#ckpt').value = m.checkpoint; $('#ckpt').dispatchEvent(new Event('change', { bubbles: true })); }
   }
-  else if (UNET_RECIPE[i.recipe]) {   // FLUX.1 dev, schnell, Kontext or Chroma: that recipe and its files
+  else if (UNET_RECIPE[i.recipe]) {   // FLUX.1 dev, schnell, Kontext, Chroma, Z-Image: that recipe and its files
     if ($('#wfSelect').value !== UNET_RECIPE[i.recipe]) { $('#wfSelect').value = UNET_RECIPE[i.recipe]; $('#wfSelect').onchange(); }
     for (const [sel, v] of [['#uUnet', m['image model']], ['#uClip1', m['text encoder']], ['#uClip2', m['text encoder 2']], ['#uVae', m.vae]])
       if (v && [...$(sel).options].some(o => o.value === v)) $(sel).value = v;

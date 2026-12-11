@@ -726,7 +726,7 @@ def plan_settings(engine, n_images, strength="balanced", overrides=None, family=
 def _onetrainer_config(job, ds_dir, model_path, s):
     ot = job["engine_path"]
     preset_name = FAMILIES.get(job["family"], {}).get("preset")
-    if preset_name:   # OneTrainer's own preset for this model; our file only holds what Lumi sets
+    if preset_name:   # OneTrainer's own preset for this model; Lumi's config file only holds what Lumi changes
         job["preset_path"] = onetrainer_preset(ot, preset_name)
         if not job["preset_path"]:
             raise TrainError(f"OneTrainer's preset “{preset_name}” wasn't found in its training_presets folder. "

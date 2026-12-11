@@ -58,7 +58,7 @@ const art = w => /^(a|an|the)\s/i.test(w) ? w : (/^[aeiou]/i.test(w) ? 'an ' : '
 const CAP_END = 'Output only the caption, nothing else.';
 // Short random test prompts, as ready-made scenes so subject and place always fit together.
 const RP = {
-  // style LoRAs: a whole scene (any subject, so you can see the style carry over)
+  // style LoRAs: a whole scene, with a different subject each time so the style shows on its own
   scenes: [['a fox curled up in a snowy forest', 'fox, snow, forest'], ['a young woman reading in a cozy cafe', '1girl, reading, cafe, indoors'],
     ['an old man feeding pigeons in a park', 'old man, pigeons, park'], ['a sleepy cat on a sunny windowsill', 'cat, sleeping, windowsill, sunlight'],
     ['a knight resting by a campfire at night', 'knight, armor, campfire, night'], ['a small dragon perched on a castle tower', 'dragon, castle, tower'],
@@ -1006,11 +1006,12 @@ function hasCaption(i, m = proj.meta) {
   return /[\p{L}\p{N}]{2,}/u.test(rest);
 }
 // Caption format depends on the model: Qwen Image reads natural language (its text encoder is a Qwen VL
-// language model), while Illustrious/SDXL was trained on comma-separated tags.
+// language model), while Illustrious/SDXL was trained on comma-separated tags. FLUX.1, Chroma, SD 3.5 and
+// Z-Image read prompts with language models (T5, Qwen3), so they get plain sentences.
 const CAP_FORMAT = {
   qwen21: { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160 },
-  flux1: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },   // FLUX.1, Chroma, SD 3.5 and Z-Image
-  chroma: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },    // read language models: sentences
+  flux1: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
+  chroma: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
   sd35: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
   zimage: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
   sdxl: { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160 },
@@ -1102,7 +1103,7 @@ const fmtDur = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s /
 function estimate(p, n) {
   if (byEpochs(proj.meta.family)) {   // speed: how much quicker a step is than SDXL at 1024 px
     const steps = Math.ceil(n / p.batch_size) * p.epochs, k = TRAIN_TYPES[proj.meta.family]?.speed || 1;
-    const load = TRAIN_TYPES[proj.meta.family]?.load || 0;   // FLUX.1 and Chroma take minutes to load
+    const load = TRAIN_TYPES[proj.meta.family]?.load || 0;   // the bigger models take minutes to load
     return [steps, steps * 1.9 * k * (p.batch_size / 2) + 60 + load, steps * 2.4 * k + 120 + load];
   }
   // measured on a 16 GB card (low-VRAM mode): ~1.15 s/step at 512 px; 1024 px is roughly 3x slower
@@ -1343,7 +1344,7 @@ function renderRun(j) {
 }
 
 // ---- compare & keep
-// A random test prompt: Qwen gets a plain sentence, SDXL/Illustrious tags. The trigger word comes first, then the
+// A random test prompt: plain sentences for the types marked prose, tags for the others. The trigger word comes first, then the
 // class word when the card uses one (as in the captions), then a scene from the card's list (TEACH, RP, PARTS).
 function randomTestPrompt() {
   const m = proj.meta, K = kindOf(m), [s, t] = K.test(m);
@@ -1438,9 +1439,9 @@ $('#trCompare').onclick = async () => {
     const wf = recipeForFamily(m.family), d = RECIPES[wf]?.d;
     const base = m.family === 'sdxl'
       ? { wf: BUILTIN, ckpt: m.model, steps: 28, cfg: 6, sampler: 'dpmpp_2m', scheduler: 'karras', negative: 'lowres, bad anatomy, blurry, watermark, text' }
-      : ckptFam(m.family)   // Pony, NoobAI: that recipe's own settings and tags, and the run's prediction type
+      : ckptFam(m.family)   // Pony, NoobAI, SD 1.5, SD 3.5: that recipe's own settings and tags, and the run's prediction type
       ? { wf, ckpt: j.base_model || m.model, steps: d.steps, cfg: d.cfg, sampler: d.sampler, scheduler: d.scheduler, pred: j.prediction || 'auto', negative: 'lowres, bad anatomy, blurry, watermark, text' }
-      : unetFam(m.family)   // FLUX.1, Chroma: the trained image model with the helper files from the Images tab
+      : unetFam(m.family)   // FLUX.1, Chroma, Z-Image: the trained image model with the helper files from the Images tab
       ? { wf, files: { ...recipeFilesFor(wf), unet: j.base_model || m.model }, steps: d.steps, cfg: d.cfg, sampler: d.sampler, scheduler: d.scheduler, negative: '' }
       : { wf: QWEN, unet: m.model || $('#qUnet').value, clip: m.clip || $('#qClip').value, vae: m.vae || $('#qVae').value, steps: 25, cfg: 1, sampler: 'euler', scheduler: 'simple', negative: '' };
     const prompt = $('#trCmpPrompt').value.trim(), strength = +$('#trCmpStrength').value, seed = +$('#trCmpSeed').value || 42;
