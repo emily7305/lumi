@@ -100,6 +100,13 @@ def engines(data):
 
 
 # ---- datasets
+def dataset_exists(name):
+    try:
+        return os.path.isdir(_ds_path(name))
+    except TrainError:
+        return False
+
+
 def _ds_path(name):
     if not NAME_RX.match(name or ""):
         raise TrainError("Dataset names may use letters, numbers, - and _ (max 48).")
@@ -418,14 +425,19 @@ def _lora_path(services_cfg, file):
     return os.path.join(loras_dir(services_cfg), file)
 
 
+def renamed_lora_file(new_name):
+    """The file name rename_lora gives a LoRA, or '' when nothing usable is left."""
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", (new_name or "").strip()).strip("_.")[:72]
+    return "" if not safe else safe if safe.endswith(".safetensors") else safe + ".safetensors"
+
+
 def rename_lora(services_cfg, registry, file, new_name):
     """Rename a LoRA made in this app (the file ComfyUI loads, its record, and runs that kept it)."""
     if file not in registry:
         raise TrainError("Only LoRAs made in this app can be renamed here.")
-    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", (new_name or "").strip()).strip("_.")[:72]
-    if not safe:
+    new_file = renamed_lora_file(new_name)
+    if not new_file:
         raise TrainError("Enter a name (letters, numbers, - _ .).")
-    new_file = safe if safe.endswith(".safetensors") else safe + ".safetensors"
     src, dst = _lora_path(services_cfg, file), _lora_path(services_cfg, new_file)
     if new_file == file:
         return registry[file]
@@ -659,6 +671,11 @@ def _save_job(job):
         json.dump({k: v for k, v in job.items() if not k.startswith("_")}, f, indent=1)
 
 
+def run_name(req):
+    """The name start_job gives a run (and, later, the LoRA kept from it when no name is typed)."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", req.get("name") or req.get("dataset") or "")[:48]
+
+
 def start_job(data, services_cfg, req):
     """req: {dataset, family: 'sdxl'|'qwen21', model (ckpt file or unet), clip, vae, strength, overrides, name}"""
     global _job
@@ -680,7 +697,7 @@ def start_job(data, services_cfg, req):
                              " isn't installed. The README, under LoRA training, says how to add it. Then try again.")
         jid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
         job = {"id": jid, "dir": os.path.join(JOBS_DIR, jid), "dataset": ds, "family": family, "engine": engine,
-               "engine_path": eng["path"], "name": re.sub(r"[^A-Za-z0-9_-]+", "_", req.get("name") or ds)[:48],
+               "engine_path": eng["path"], "name": run_name(req),
                "trigger": _ds_meta(ds).get("trigger", ""), "images": len(imgs), "status": "starting",
                "created": time.time(), "progress": {}, "checkpoints": [], "error": None}
         os.makedirs(job["dir"], exist_ok=True)
@@ -1120,12 +1137,17 @@ def stage_checkpoints(jid, services_cfg):
     return public(job)
 
 
+def kept_lora_name(name, run_name):
+    """The file name (without .safetensors) that keep_checkpoint uses; a blank name means the run's own."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", name or run_name).strip("_")[:60] or "my_lora"
+
+
 def keep_checkpoint(jid, label, name, services_cfg, registry):
     job = load_job(jid)
     c = next((c for c in job["checkpoints"] if c["label"] == label), None)
     if not c:
         raise TrainError("Checkpoint not found.")
-    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", name or job["name"]).strip("_")[:60] or "my_lora"
+    safe = kept_lora_name(name, job["name"])
     d = loras_dir(services_cfg)
     dst, n = os.path.join(d, safe + ".safetensors"), 1
     while os.path.exists(dst):

@@ -442,7 +442,8 @@ async function validate(s) {
     try { await saveMeta(extra); }
     catch (e) {   // not saved: keep the words that were there before
       proj.meta = before; if (wasNew) proj.name = null;
-      const field = /trigger word/i.test(e.message) ? $('#trTrigger') : /use this word/i.test(e.message) ? $('#trClass') : null;
+      const field = /trigger word/i.test(e.message) ? $('#trTrigger') : /use this word/i.test(e.message) ? $('#trClass')
+        : /use that name/i.test(e.message) ? $('#trName') : null;
       return field ? fieldError(field, e.message) : (toastError("Couldn't save the project", e), false);
     }
     proj.isNew = false; $('#trCancel').hidden = true;   // saved now: leave it from the project list

@@ -431,6 +431,9 @@ def _training_text_problem(old, new, keys):
     return None
 
 
+NAME_REFUSED = "Lumi can't use that name, because the Images tab would refuse to load it. Pick a different name."
+
+
 def _add_negative_to_shared_encoders(prompt_body):
     """Some text encoders (Qwen Image) take the prompt and the negative prompt in one node. Add the safety
     negative to their negative text, after the request has passed comfy_check."""
@@ -826,6 +829,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         try:
             if a == "dataset_meta":
                 meta = body.get("meta", {})
+                if not trainer.dataset_exists(body["name"]) and safety.adult_file(body["name"]):
+                    return self._json(400, {"error": NAME_REFUSED})
                 problem = _training_text_problem(trainer._ds_meta(body["name"]), meta, ("trigger", "classword"))
                 if problem:
                     return self._json(400, {"error": problem})
@@ -833,11 +838,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if a == "dataset_delete":
                 return self._json(200, {"freed": trainer.delete_dataset(body["name"], bool(body.get("with_runs")), DATA["services"])})
             if a == "dataset_rename":
+                if safety.adult_file(body["new"]):
+                    return self._json(400, {"error": NAME_REFUSED})
                 with _lock:
                     name = trainer.rename_dataset(body["name"], body["new"], DATA["loras"])
                     save_data(DATA)
                 return self._json(200, {"name": name})
             if a == "lora_rename":
+                if safety.adult_file(trainer.renamed_lora_file(body["new"])):
+                    return self._json(400, {"error": NAME_REFUSED})
                 with _lock:
                     e = trainer.rename_lora(DATA["services"], DATA["loras"], body["file"], body["new"])
                     _removed["loras"].add(body["file"])      # so the merge-on-save doesn't bring the old name back
@@ -851,6 +860,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     save_data(DATA)
                 return self._json(200, {"freed": freed})
             if a == "add_image":
+                if not trainer.dataset_exists(body["name"]) and safety.adult_file(body["name"]):
+                    return self._json(400, {"error": NAME_REFUSED})
                 d = str(body["data"])
                 ok, why = safety.picture_check(base64.b64decode(d.split(",", 1)[1] if d.startswith("data:") else d))
                 if not ok:
@@ -882,6 +893,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 eng = "onetrainer" if body.get("family") == "sdxl" else "aitoolkit"
                 return self._json(200, trainer.plan_settings(eng, int(body.get("images", 20)), body.get("strength", "balanced")))
             if a == "start":
+                if safety.adult_file(trainer.run_name(body)):
+                    return self._json(400, {"error": NAME_REFUSED})
                 free_gpu()
                 return self._json(200, trainer.start_job(DATA, DATA["services"], body))
             if a == "stop":
@@ -898,6 +911,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if a == "stage":
                 return self._json(200, trainer.stage_checkpoints(body["id"], DATA["services"]))
             if a == "keep":
+                if safety.adult_file(trainer.kept_lora_name(body.get("name"), trainer.load_job(body["id"])["name"]) + ".safetensors"):
+                    return self._json(400, {"error": NAME_REFUSED})
                 with _lock:
                     entry = trainer.keep_checkpoint(body["id"], body["label"], body.get("name"), DATA["services"], DATA["loras"])
                     save_data(DATA)
