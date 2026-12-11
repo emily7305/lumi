@@ -280,6 +280,8 @@ def generation_info(data):
             info["models"]["text encoder"] = ins.get("clip_name")
             if ins.get("type") == "chroma":
                 info["recipe"] = "chroma"
+            elif ins.get("type") == "lumina2":   # Z-Image's text encoder
+                info["recipe"] = "zimage"
         elif ct == "DualCLIPLoader":
             info["models"]["text encoder"], info["models"]["text encoder 2"] = ins.get("clip_name1"), ins.get("clip_name2")
             if ins.get("type") == "flux":
@@ -297,6 +299,13 @@ def generation_info(data):
     if info.get("recipe") == "flux":   # Lumi's FLUX.1 dev recipe sets the guidance; schnell has none
         info["recipe"] = "kontext" if kontext_refs else "flux_dev" if any(
             isinstance(n, dict) and n.get("class_type") == "FluxGuidance" for n in g.values()) else "flux_schnell"
+    types = {n.get("class_type") for n in g.values() if isinstance(n, dict)}
+    if info.get("recipe") == "zimage" and "ConditioningZeroOut" in types:   # Turbo has no negative prompt
+        info["recipe"] = "zimage_turbo"
+    if "checkpoint" in info["models"] and "ModelSamplingAuraFlow" in types:
+        info["recipe"] = "lumina2"
+    elif "checkpoint" in info["models"] and ("TripleCLIPLoader" in types or "EmptySD3LatentImage" in types):
+        info["recipe"] = "sd35"
     if kontext_refs:
         info["edit_refs"] = kontext_refs
     if info.get("edit_refs") and blank_canvas:

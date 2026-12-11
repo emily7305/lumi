@@ -1704,6 +1704,8 @@ const PONY = '__pony__', NOOB = '__noobai__';   // SDXL-type checkpoints with th
 const SD15 = '__sd15__';   // SD 1.5 checkpoints: smaller pictures
 // Image-model-file recipes (ComfyUI's diffusion_models folder), each with its own text encoders and VAE
 const FLUX_DEV = '__flux1dev__', FLUX_SCHNELL = '__flux1schnell__', KONTEXT = '__kontext__', CHROMA = '__chroma__';
+const ZIMAGE = '__zimage__', ZTURBO = '__zimageturbo__';
+const SD35 = '__sd35__', LUMINA = '__lumina2__';   // checkpoints with their own graph pieces
 // Model types, shared by the Images and LoRA tabs. arch: models whose LoRAs can load into each other.
 const MODEL_TYPES = {
   sdxl: { label: 'Illustrious / SDXL', short: 'SDXL', arch: 'sdxl' },
@@ -1713,12 +1715,24 @@ const MODEL_TYPES = {
   flux1: { label: 'FLUX.1', short: 'FLUX.1', arch: 'flux' },
   kontext: { label: 'FLUX.1 Kontext', short: 'Kontext', arch: 'flux' },
   chroma: { label: 'Chroma', short: 'Chroma', arch: 'flux' },   // built on FLUX.1: its LoRAs load into each other
+  sd35: { label: 'SD 3.5 Medium', short: 'SD 3.5', arch: 'sd3' },
+  zimage: { label: 'Z-Image', short: 'Z-Image', arch: 'zimage' },
+  lumina2: { label: 'Lumina 2', short: 'Lumina 2', arch: 'lumina2' },
   qwen21: { label: 'Qwen Image 2.1', short: 'Qwen', arch: 'qwen' },
 };
 const ARCH_LABEL = { sdxl: 'SDXL-type models', sd15: 'SD 1.5', sd3: 'SD 3', flux: 'FLUX.1', chroma: 'Chroma', zimage: 'Z-Image', lumina2: 'Lumina 2', qwen: 'Qwen Image' };
 function fluxFiles() {   // FLUX.1 reads prompts with two text encoders, CLIP-L and T5-XXL
   return { clip1: { label: 'Text reader 1', hint: 'CLIP-L', guess: /clip_l/i }, clip2: { label: 'Text reader 2', hint: 'T5-XXL', guess: /t5xxl/i },
     vae: { guess: /(^|[\\/])ae\.safetensors$|flux.*vae/i } };
+}
+function zimageFiles() {   // Z-Image reads prompts with Qwen3 4B
+  return { clip1: { label: 'Text reader', hint: 'Qwen3 4B', guess: /qwen_?3_?4b/i }, vae: { guess: /(^|[\\/])ae\.safetensors$|flux.*vae/i } };
+}
+// Lumina 2 checkpoints expect an instruction before the prompt; Neta Lumina was trained with its own.
+function luminaLead(ckpt) {
+  return { pos: /neta/i.test(ckpt || '') ? 'You are an assistant designed to generate high quality anime images based on textual prompts. <Prompt Start> '
+      : 'You are an assistant designed to generate superior images with the superior degree of image-text alignment based on textual prompts or user prompts. <Prompt Start> ',
+    neg: 'You are an assistant designed to generate low-quality images based on textual prompts <Prompt Start> ' };
 }
 // The built-in recipes, in menu order. kind: 'ckpt' uses the Art model list, 'qwen' the Qwen file lists,
 // 'unet' the Image model lists (files: which helper files it needs, with the names Lumi looks for first).
@@ -1737,6 +1751,12 @@ const RECIPES = {
   [SD15]: { label: 'Checkpoint: SD 1.5', family: 'sd15', kind: 'ckpt', tag: 'sd15', guess: /sd[-_ ]?v?1[-_.]?5|sd15/i, small: true,
     d: { steps: 25, cfg: 7, sampler: 'dpmpp_2m', scheduler: 'karras' },
     note: 'SD 1.5 models draw best at 512 to 768 pixels, so Lumi picks a small size. SDXL LoRAs don\u2019t work with them.' },
+  [SD35]: { label: 'Checkpoint: SD 3.5 Medium', family: 'sd35', kind: 'ckpt', tag: 'sd35', guess: /sd[-_ ]?3[._]?5|sd35/i, latent: 'sd3', te3: true,
+    d: { steps: 28, cfg: 4.5, sampler: 'euler', scheduler: 'sgm_uniform' },
+    note: 'SD 3.5 Medium reads plain sentences. A file without its own text readers uses clip_g, clip_l and t5xxl from ComfyUI\u2019s text_encoders folder.' },
+  [LUMINA]: { label: 'Checkpoint: Lumina 2 / Neta Lumina', family: 'lumina2', kind: 'ckpt', tag: 'lumina2', guess: /lumina|neta/i, latent: 'sd3', shift: 4,
+    d: { steps: 30, cfg: 4, sampler: 'res_multistep', scheduler: 'simple' }, lead: luminaLead,
+    note: 'Lumina 2 needs a short instruction before the prompt. Lumi adds it for you: the Neta one for Neta files, the standard one for others.' },
   [FLUX_DEV]: { label: 'FLUX.1 dev', family: 'flux1', kind: 'unet', tag: 'flux', guess: /flux.?1.?dev(?!.*kontext)/i, guidance: 3.5, noNeg: true,
     d: { steps: 20, cfg: 1, sampler: 'euler', scheduler: 'simple' }, files: fluxFiles(),
     note: 'FLUX.1 ignores the negative prompt. Describe what you want in plain sentences.' },
@@ -1750,6 +1770,12 @@ const RECIPES = {
     d: { steps: 26, cfg: 4, sampler: 'euler', scheduler: 'beta' },
     files: { clip1: { label: 'Text reader', hint: 'T5-XXL', guess: /t5xxl/i }, vae: { guess: /(^|[\\/])ae\.safetensors$|flux.*vae/i } },
     note: 'Chroma is built on FLUX.1 schnell and reads the negative prompt. Describe the picture in plain sentences.' },
+  [ZIMAGE]: { label: 'Z-Image', family: 'zimage', kind: 'unet', tag: 'zimage', guess: /z.?image(?!.*turbo)/i, shift: 3, clipType: 'lumina2',
+    d: { steps: 30, cfg: 4, sampler: 'res_multistep', scheduler: 'simple' }, files: zimageFiles(),
+    note: 'Z-Image reads plain sentences and the negative prompt. It takes 30 to 50 steps.' },
+  [ZTURBO]: { label: 'Z-Image Turbo', family: 'zimage', kind: 'unet', tag: 'zimage', guess: /z.?image.*turbo/i, shift: 3, clipType: 'lumina2', noNeg: true,
+    d: { steps: 8, cfg: 1, sampler: 'res_multistep', scheduler: 'simple' }, files: zimageFiles(),
+    note: 'Z-Image Turbo makes a picture in about 8 steps and ignores the negative prompt. Z-Image LoRAs load into it.' },
 };
 // SD 1.5 draws at about half the size of the others: switching between them moves the size along when it no longer fits.
 function fitSizeToRecipe(wf) {
@@ -1885,15 +1911,16 @@ $('#ckpt').addEventListener('change', () => {
   if (RECIPES[wf]?.pred) updatePredHint();
 });
 // Standard or v-prediction: Auto reads it from the checkpoint file (the server looks for the v_pred key).
-var ckptPred = {};   // checkpoint -> 'v' | 'eps' | null. var: onWfChange can run before this line has
-async function ckptPrediction(ckpt) {
+var ckptPred = {};   // checkpoint -> what the server read from it. var: onWfChange can run before this line has
+async function ckptInfo(ckpt) {
   if (!ckpt) return null;
   if (!(ckpt in ckptPred)) {
-    try { ckptPred[ckpt] = (await api('/api/train/model_info?folder=checkpoints&name=' + encodeURIComponent(ckpt))).prediction ?? null; }
+    try { ckptPred[ckpt] = await api('/api/train/model_info?folder=checkpoints&name=' + encodeURIComponent(ckpt)); }
     catch { return null; }   // not remembered, so the next look tries again
   }
   return ckptPred[ckpt];
 }
+async function ckptPrediction(ckpt) { return (await ckptInfo(ckpt))?.prediction ?? null; }
 async function updatePredHint() {
   const ckpt = $('#ckpt').value, el = $('#predHint');
   if ($('#predMode').value !== 'auto') { el.textContent = 'Set by hand. Auto reads it from the art model file.'; return; }
@@ -2128,6 +2155,19 @@ function builtinGraph(p) {
     '8': { class_type: 'VAEDecode', inputs: { samples: ['3', 0], vae: ['4', 2] } },
     '9': { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },   // server saves it to your output folder
   };
+  if (r.latent === 'sd3') g['5'].class_type = 'EmptySD3LatentImage';   // 16-channel models
+  if (r.lead) {   // the model's own instruction goes first; your prompt follows it
+    const L = r.lead(p.ckpt);
+    g['6'].inputs.text = L.pos + g['6'].inputs.text; g['7'].inputs.text = L.neg + g['7'].inputs.text;
+  }
+  if (r.shift) {
+    g['12'] = { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['4', 0], shift: r.shift } };
+    g['3'].inputs.model = ['12', 0];
+  }
+  if (p.te3) {   // an SD 3.5 file without text encoders: clip_g, clip_l and t5xxl from the text_encoders folder
+    g['13'] = { class_type: 'TripleCLIPLoader', inputs: { clip_name1: p.te3[0], clip_name2: p.te3[1], clip_name3: p.te3[2] } };
+    g['6'].inputs.clip = g['7'].inputs.clip = ['13', 0];
+  }
   if (r.pred && (p.pred === 'v' || p.pred === 'eps')) {
     const v = p.pred === 'v';
     g['10'] = { class_type: 'ModelSamplingDiscrete', inputs: { model: ['4', 0], sampling: v ? 'v_prediction' : 'eps', zsnr: v } };
@@ -2183,18 +2223,18 @@ function updatePromptHelp() {
     : edit ? 'Describe the change, e.g. "make it a snowy winter night" or "put the jacket from <image2> on the person"'
     : 'Describe the picture: what is in it, the light, the style';
 }
-// FLUX.1 dev / schnell and Chroma, after ComfyUI's own FLUX.1 template: an image model file, its text
-// encoders and the VAE. FLUX.1 has no real negative prompt (it is zeroed out); dev takes a guidance value.
+// FLUX.1 dev / schnell, Chroma and Z-Image, after ComfyUI's own templates: an image model file, its text
+// encoders and the VAE. FLUX.1 and Z-Image Turbo have no real negative prompt (it is zeroed out).
 function unetGraph(p) {
-  const r = RECIPES[p.wf], f = p.files || {}, chroma = r.family === 'chroma';
+  const r = RECIPES[p.wf], f = p.files || {};
   const g = {
     '1': { class_type: 'UNETLoader', inputs: { unet_name: f.unet, weight_dtype: 'default' } },
-    '2': chroma ? { class_type: 'CLIPLoader', inputs: { clip_name: f.clip1, type: 'chroma', device: 'default' } }
-      : { class_type: 'DualCLIPLoader', inputs: { clip_name1: f.clip1, clip_name2: f.clip2, type: 'flux', device: 'default' } },
+    '2': r.files.clip2 ? { class_type: 'DualCLIPLoader', inputs: { clip_name1: f.clip1, clip_name2: f.clip2, type: 'flux', device: 'default' } }
+      : { class_type: 'CLIPLoader', inputs: { clip_name: f.clip1, type: r.clipType || r.family, device: 'default' } },
     '3': { class_type: 'VAELoader', inputs: { vae_name: f.vae } },
     '4': { class_type: 'CLIPTextEncode', inputs: { text: p.prompt, clip: ['2', 0] } },
-    '5': chroma ? { class_type: 'CLIPTextEncode', inputs: { text: p.negative, clip: ['2', 0] } }
-      : { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['4', 0] } },
+    '5': r.noNeg ? { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['4', 0] } }
+      : { class_type: 'CLIPTextEncode', inputs: { text: p.negative, clip: ['2', 0] } },
     '6': { class_type: 'EmptySD3LatentImage', inputs: { width: p.width, height: p.height, batch_size: p.batch } },
     '7': { class_type: 'KSampler', inputs: { model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0], seed: p.seed, steps: p.steps, cfg: p.cfg, sampler_name: p.sampler, scheduler: p.scheduler, denoise: 1 } },
     '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
@@ -2203,6 +2243,10 @@ function unetGraph(p) {
   if (r.guidance) {
     g['10'] = { class_type: 'FluxGuidance', inputs: { conditioning: ['4', 0], guidance: r.guidance } };
     g['7'].inputs.positive = ['10', 0];
+  }
+  if (r.shift) {   // Z-Image, after ComfyUI's own template
+    g['11'] = { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['1', 0], shift: r.shift } };
+    g['7'].inputs.model = ['11', 0];
   }
   return g;
 }
@@ -2394,7 +2438,8 @@ function applyLoras(g, loras) {
   if (!user) return;
   const origModel = user.inputs.model;
   const ckpt = Object.entries(g).find(([, n]) => n.class_type === 'CheckpointLoaderSimple');
-  const origClip = ckpt ? [ckpt[0], 1] : null;
+  const ownClip = !Object.values(g).some(n => /CLIPLoader$/.test(n.class_type));   // SD 3.5 may load its text encoders apart
+  const origClip = ckpt && ownClip ? [ckpt[0], 1] : null;
   let model = origModel, clip = origClip;
   const ids = new Set();
   loras.forEach((l, i) => {
@@ -2530,6 +2575,11 @@ async function generateImages(p, onStatus = () => {}) {
   } else if (isCkptWf(p.wf)) {
     if (!p.ckpt) throw new Error('No art model (checkpoint) is picked. If the list is empty, start ComfyUI and put a model in its models/checkpoints folder.');
     if (RECIPES[p.wf].pred && !['v', 'eps'].includes(p.pred)) p.pred = await ckptPrediction(p.ckpt) === 'v' ? 'v' : null;   // Auto
+    if (RECIPES[p.wf].te3 && (await ckptInfo(p.ckpt))?.text_encoders === false) {
+      const c = comfy.clips || [], find = (...res) => res.map(re => c.find(x => re.test(x))).find(Boolean);
+      p.te3 = [find(/clip_g/i), find(/clip_l/i), find(/t5xxl_fp16/i, /t5xxl/i)];
+      if (!p.te3.every(Boolean)) throw new Error('This SD 3.5 file has no text readers of its own. Put clip_g, clip_l and a t5xxl file in ComfyUI\u2019s models/text_encoders folder, then press Check again.');
+    }
     graph = builtinGraph(p);
   } else {
     const w = workflows.find(x => x.id === p.wf);
@@ -2977,14 +3027,16 @@ async function showImageSettings(src, panel) {
     </div>`;
   panel.hidden = false; panel.classList.remove('loading');
 }
-const UNET_RECIPE = { flux_dev: FLUX_DEV, flux_schnell: FLUX_SCHNELL, kontext: KONTEXT, chroma: CHROMA };   // as the server reads them
+const UNET_RECIPE = { flux_dev: FLUX_DEV, flux_schnell: FLUX_SCHNELL, kontext: KONTEXT, chroma: CHROMA, zimage: ZIMAGE, zimage_turbo: ZTURBO };   // as the server reads them
 function useImageSettings(i) {
   showView('image');
   if (i.mode === 'edit' && imgMode !== 'edit') setImgMode('edit');
   if (i.mode !== 'edit' && imgMode === 'edit') setImgMode('create');
   const m = i.models || {};
-  if (m.checkpoint) {   // stays on Pony or NoobAI when one of those is picked
-    if (!isCkptWf($('#wfSelect').value)) { $('#wfSelect').value = BUILTIN; $('#wfSelect').onchange(); }
+  if (m.checkpoint) {   // stays on Pony or NoobAI when one of those is picked; SD 3.5 and Lumina 2 go to their own recipe
+    const own = { sd35: SD35, lumina2: LUMINA }[i.recipe];
+    if (own && $('#wfSelect').value !== own) { $('#wfSelect').value = own; $('#wfSelect').onchange(); }
+    else if (!own && (!isCkptWf($('#wfSelect').value) || RECIPES[$('#wfSelect').value].latent)) { $('#wfSelect').value = BUILTIN; $('#wfSelect').onchange(); }
     if ([...$('#ckpt').options].some(o => o.value === m.checkpoint)) { $('#ckpt').value = m.checkpoint; $('#ckpt').dispatchEvent(new Event('change', { bubbles: true })); }
   }
   else if (UNET_RECIPE[i.recipe]) {   // FLUX.1 dev, schnell, Kontext or Chroma: that recipe and its files
@@ -2998,8 +3050,9 @@ function useImageSettings(i) {
     for (const [sel, v] of [['#qUnet', m['image model']], ['#qClip', m['text encoder']], ['#qVae', m.vae]])
       if (v && [...$(sel).options].some(o => o.value === v)) $(sel).value = v;
   }
-  if (i.prompt != null) $('#imgPrompt').value = i.prompt;
-  if (i.negative != null) $('#imgNeg').value = i.negative;
+  const noLead = t => t.replace(/^You are an assistant designed to [^<]*<Prompt Start>\s*/, '');   // Lumi adds Lumina's instruction itself
+  if (i.prompt != null) $('#imgPrompt').value = noLead(i.prompt);
+  if (i.negative != null) $('#imgNeg').value = noLead(i.negative);
   if (i.seed != null) $('#seed').value = i.seed;
   if (i.steps != null) $('#steps').value = i.steps;
   if (i.cfg != null) $('#cfg').value = i.cfg;

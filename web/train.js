@@ -20,6 +20,10 @@ const TRAIN_TYPES = {
   pony: { blurb: 'Cartoon and anime styles, with score tags. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /pony/i },
   noobai: { blurb: 'Anime, knows many characters. Standard or v-prediction. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /noob/i },
   sd15: { blurb: 'Older and light, with many styles to build on. Fastest: ~3–8 min.', eng: 'onetrainer', files: 'ckpt', guess: /sd[-_ ]?v?1[-_.]?5|sd15/i, speed: 0.35 },
+  sd35: { blurb: 'Reads plain sentences, good at layout and text. Slower: ~40–90 min.', eng: 'onetrainer', files: 'ckpt',
+    guess: /sd[-_ ]?3[._]?5|sd35/i, speed: 1.3, load: 180, prose: true,
+    dl: 'SD 3.5 Medium\u2019s settings files from Hugging Face (stabilityai/stable-diffusion-3.5-medium), and its text readers if your file doesn\u2019t include them, about 10 GB.',
+    dlNote: 'Before you start, accept the licences on the stable-diffusion-3.5-medium and stable-diffusion-3-medium-diffusers Hugging Face pages and put your Hugging Face token in the Hugging Face Token box on OneTrainer\u2019s model tab.' },
   flux1: { blurb: 'Photoreal and art, follows long prompts. Works with FLUX.1 dev and schnell. Slow: ~1–2 h.', eng: 'onetrainer', files: 'unet',
     guess: /flux.?1.?dev(?!.*kontext)/i, speed: 2.5, load: 300, prose: true,
     dl: 'FLUX.1 dev\u2019s text readers and colour decoder from Hugging Face (black-forest-labs/FLUX.1-dev), about 10 GB.',
@@ -27,6 +31,9 @@ const TRAIN_TYPES = {
   chroma: { blurb: 'Built on FLUX.1, open to many styles. Slower: ~30–60 min.', eng: 'onetrainer', files: 'unet',
     guess: /chroma/i, speed: 1, load: 240, prose: true,
     dl: 'Chroma\u2019s text reader and colour decoder from Hugging Face (lodestones/Chroma1-HD), about 10 GB.' },
+  zimage: { blurb: 'Photoreal and art, reads plain sentences. Works with Z-Image and Turbo. Slower: ~30–60 min.', eng: 'onetrainer', files: 'unet',
+    guess: /z.?image(?!.*turbo)/i, speed: 1.2, load: 240, prose: true,
+    dl: 'Z-Image\u2019s text reader and colour decoder from Hugging Face (Tongyi-MAI/Z-Image), about 8 GB.' },
   qwen21: { blurb: 'Photoreal, text, complex scenes. Slower: ~1–3 h. Weaker at anime styles.', eng: 'aitoolkit', files: 'qwen', prose: true },
 };
 const FAM = Object.fromEntries(Object.keys(TRAIN_TYPES).map(f => [f, MODEL_TYPES[f].label]));
@@ -452,8 +459,8 @@ async function validate(s) {
     if (!m.family) return fieldError($('#trFamily'), 'Pick the image model to train for.');
     if (ckptFam(m.family) && !$('#trModel').value) return fieldError($('#trModel'), 'Pick a base checkpoint.');
     if (unetFam(m.family) && !$('#trModel').value) return fieldError($('#trModel'), 'Pick the image model file to train on.');
-    if (unetFam(m.family)) {   // a file the trainer can't read is caught here, not after the download
-      const why = await unetProblem(m.family, $('#trModel').value);
+    if (fileFam(m.family)) {   // a file the trainer can't read is caught here, not after the download
+      const why = await fileProblem(m.family, $('#trModel').value);
       if (why) return fieldError($('#trModel'), why);
     }
     if (proj.isNew) {
@@ -518,17 +525,18 @@ window.comfyListsChanged = () => {
   renderStep1();
   if (cur && [...$('#trModel').options].some(o => o.value === cur)) $('#trModel').value = cur;
 };
-// Why the trainer can't use an image model file for this type ('' when it can, or when Lumi can't tell).
-async function unetProblem(fam, file) {
+// Why the trainer can't use a model file for this type ('' when it can, or when Lumi can't tell).
+async function fileProblem(fam, file) {
   if (!file) return '';
-  try { return (await api(`/api/train/model_info?folder=diffusion_models&family=${encodeURIComponent(fam)}&name=${encodeURIComponent(file)}`)).problem || ''; }
+  const folder = unetFam(fam) ? 'diffusion_models' : 'checkpoints';
+  try { return (await api(`/api/train/model_info?folder=${folder}&family=${encodeURIComponent(fam)}&name=${encodeURIComponent(file)}`)).problem || ''; }
   catch { return ''; }
 }
 async function updateModelHint() {
   const fam = proj?.meta.family, file = $('#trModel').value, el = $('#trModelHint');
   el.hidden = true; el.textContent = '';
-  if (!unetFam(fam) || !file) return;
-  const why = await unetProblem(fam, file);
+  if (!fileFam(fam) || !file) return;
+  const why = await fileProblem(fam, file);
   if (proj?.meta.family !== fam || $('#trModel').value !== file) return;
   el.hidden = !why; el.textContent = why;
 }
@@ -1001,8 +1009,10 @@ function hasCaption(i, m = proj.meta) {
 // language model), while Illustrious/SDXL was trained on comma-separated tags.
 const CAP_FORMAT = {
   qwen21: { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160 },
-  flux1: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },   // FLUX.1 and Chroma read T5: sentences
-  chroma: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
+  flux1: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },   // FLUX.1, Chroma, SD 3.5 and Z-Image
+  chroma: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },    // read language models: sentences
+  sd35: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
+  zimage: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
   sdxl: { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160 },
 };
 function renderStep3() {

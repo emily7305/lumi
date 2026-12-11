@@ -36,8 +36,10 @@ the folder you chose when installing ComfyUI Desktop (`Documents\ComfyUI` unless
 
 Drop each file into the right place:
 
-- **SDXL, Illustrious, Pony, NoobAI or SD 1.5 models** go in `models\checkpoints`. Each one is a single
-  `.safetensors` file.
+- **SDXL, Illustrious, Pony, NoobAI, SD 1.5, SD 3.5 Medium and Lumina 2 / Neta Lumina models** go in
+  `models\checkpoints`. Each one is a single `.safetensors` file. An SD 3.5 file without its own text encoders also
+  needs `clip_g`, `clip_l` and a `t5xxl` file in `models\text_encoders`. Lumi adds the instruction Lumina 2 expects
+  at the start of your prompt.
   Pony and NoobAI have their own recipes on the Images tab, which add each model's quality tags to your prompt. NoobAI
   comes in a standard and a v-prediction version: Lumi reads which one from the file, or you can set it under
   Fine-tune.
@@ -48,6 +50,8 @@ Drop each file into the right place:
   encoders in `models\text_encoders` (`clip_l` and a `t5xxl` file) and the FLUX VAE (`ae.safetensors`) in `models\vae`.
   The three share the text encoders and VAE. Kontext changes a picture you give it, so it also shows up under **Edit**.
 - **Chroma** needs the model in `models\diffusion_models`, a `t5xxl` text encoder and the FLUX VAE.
+- **Z-Image and Z-Image Turbo** each need the model in `models\diffusion_models`, the `qwen_3_4b` text encoder and
+  the FLUX VAE (`ae.safetensors`).
 
 Restart ComfyUI once you've added them, and they'll show up in the Images tab. Any LoRA you train in Lumi lands in
 `loras` on its own.
@@ -152,8 +156,8 @@ Type `/` to see built-in commands like `/review` and `/explain`.
 
 Train an image model on a character, style, object, outfit, hairstyle, pose, expression, body part, place, camera look or lighting look in five steps:
 
-1. Choose what to teach and pick a model type (Illustrious / SDXL, Pony, NoobAI, SD 1.5, FLUX.1, Chroma or Qwen
-   Image).
+1. Choose what to teach and pick a model type (Illustrious / SDXL, Pony, NoobAI, SD 1.5, SD 3.5 Medium, FLUX.1,
+   Chroma, Z-Image or Qwen Image). Lumina 2 can make pictures but not train LoRAs.
 2. Add 15 to 40 training pictures.
 3. Review the captions. A chat model writes them for you, and you can edit any of them.
 4. Pick **Light**, **Balanced**, or **Strong** (Lumi estimates how long it will take).
@@ -163,14 +167,19 @@ The trainers aren't bundled with Lumi. Install the one you need once:
 
 - **SDXL:** Download [OneTrainer](https://github.com/Nerogar/OneTrainer) into `tools\OneTrainer` inside the Lumi folder
   and run its `install.bat`. Train once in OneTrainer itself with an SDXL model so Lumi has baseline settings to work
-  from. Pony, NoobAI, SD 1.5, FLUX.1 and Chroma use the same install and start from OneTrainer's own LoRA presets
-  instead.
-- **FLUX.1 and Chroma:** These train on the model file you already have in ComfyUI. The first run also downloads that
-  model's text encoders and VAE from Hugging Face (about 10 GB), and Lumi asks before it starts. FLUX.1 trains on the
+  from. Pony, NoobAI, SD 1.5, SD 3.5 Medium, FLUX.1, Chroma and Z-Image use the same install and start from
+  OneTrainer's own LoRA presets instead.
+- **FLUX.1, Chroma and Z-Image:** These train on the model file you already have in ComfyUI. The first run also
+  downloads that model's text encoders and VAE from Hugging Face (about 8 to 10 GB), and Lumi asks before it starts.
+  Z-Image trains on the base Z-Image file, and the LoRAs also load into Turbo. FLUX.1 trains on the
   dev file only, and the LoRAs also work with schnell. For FLUX.1 dev, log in to Hugging Face, accept the licence on
   the FLUX.1-dev page, and paste your Hugging Face token into the **Hugging Face Token** box on OneTrainer's model tab
   once (OneTrainer keeps it in its `secrets.json`, and Lumi's runs use it too). ComfyUI's "scaled fp8" model files
   can't be used for training: Lumi says so in step 1. Kontext can't be trained, but downloaded Kontext LoRAs work.
+- **SD 3.5 Medium:** This trains on your ComfyUI checkpoint. OneTrainer fetches its settings files from Hugging Face,
+  plus the text encoders (about 10 GB) if your file doesn't include them. Accept the licences on the
+  stable-diffusion-3.5-medium and stable-diffusion-3-medium-diffusers pages first, and add your token to OneTrainer
+  as above. Use the plain `sd3.5_medium.safetensors`: files with reduced-size text encoders built in can't be used.
 - **Qwen Image:** Download [ai-toolkit](https://github.com/ostris/ai-toolkit) into `tools\ai-toolkit` inside the Lumi
   folder and follow its Windows install steps.
 

@@ -110,9 +110,14 @@ FAMILIES = {
     # Image-model-only types: the image model is the ComfyUI diffusion_models file; the text encoders and VAE
     # come from "repo" on Hugging Face (OneTrainer downloads them once). "unet" is what the file must look like.
     "flux1": {"engine": "onetrainer", "label": "FLUX.1 dev", "preset": "#flux LoRA.json", "resolution": 768,
-              "repo": "black-forest-labs/FLUX.1-dev", "unet": "flux-dev"},
+              "repo": "black-forest-labs/FLUX.1-dev", "unet": "flux-dev", "big": True},
     "chroma": {"engine": "onetrainer", "label": "Chroma", "preset": "#chroma LoRA 16GB.json", "resolution": 512,
-               "repo": "lodestones/Chroma1-HD", "unet": "chroma"},
+               "repo": "lodestones/Chroma1-HD", "unet": "chroma", "big": True},
+    "zimage": {"engine": "onetrainer", "label": "Z-Image", "preset": "#z-image LoRA 16GB.json", "resolution": 512,
+               "repo": "Tongyi-MAI/Z-Image", "unet": "zimage", "big": True},
+    # SD 3.5 Medium trains from its ComfyUI checkpoint; OneTrainer's SD 3 preset, set to the 3.5 model type
+    "sd35": {"engine": "onetrainer", "label": "SD 3.5 Medium", "preset": "#sd 3 LoRA.json", "resolution": 1024,
+             "model_type": "STABLE_DIFFUSION_35", "ckpt": "sd35-medium", "big": True},
     "qwen21": {"engine": "aitoolkit", "label": "Qwen Image 2.1"},
 }
 ENGINE_NAMES = {"onetrainer": "The SDXL trainer (OneTrainer)", "aitoolkit": "The Qwen Image trainer (ai-toolkit)"}
@@ -204,16 +209,54 @@ def unet_kind(path):
         return "chroma"
     if any("double_blocks." in k for k in keys):
         return "flux-dev" if any("guidance_in." in k for k in keys) else "flux-schnell"
+    if any(k.endswith("layers.0.adaLN_modulation.0.weight") for k in keys):   # Z-Image; Turbo only differs by name
+        return "zimage-turbo" if re.search(r"turbo", os.path.basename(path), re.I) else "zimage"
     return "other"
 
 
+_UNET_LABEL = {"flux-dev": "FLUX.1 dev", "flux-schnell": "FLUX.1 schnell", "chroma": "Chroma", "zimage": "Z-Image",
+               "zimage-turbo": "Z-Image Turbo"}
 _UNET_PROBLEM = {
     ("flux-dev", "flux-schnell"): "This is FLUX.1 schnell, which can't be trained. Pick the FLUX.1 dev file: "
                                   "LoRAs made on dev also work with schnell.",
     ("flux-dev", "chroma"): "This is a Chroma file. Pick a FLUX.1 dev file, or train a Chroma LoRA instead.",
     ("chroma", "flux-dev"): "This is a FLUX.1 file. Pick a Chroma file, or train a FLUX.1 LoRA instead.",
     ("chroma", "flux-schnell"): "This is a FLUX.1 file. Pick a Chroma file, or train a FLUX.1 LoRA instead.",
+    ("zimage", "zimage-turbo"): "This looks like Z-Image Turbo, which can't be trained directly. Pick the Z-Image file "
+                                "(the base model). LoRAs made on it also load into Turbo, though they may look different.",
 }
+
+
+def checkpoint_problem(family, path):
+    """Why the trainer can't use this checkpoint for this type, or "" when it can (or Lumi can't tell)."""
+    if FAMILIES.get(family, {}).get("ckpt") != "sd35-medium" or not path:
+        return ""
+    h = safetensors_header(path) if path.lower().endswith(".safetensors") else None
+    if h is None:
+        return ""
+    keys = [k for k in h if k != "__metadata__"]
+    if any(k.endswith("scale_weight") or k.endswith("scaled_fp8") for k in keys):
+        return ("This SD 3.5 file has reduced-size parts the trainer can't read (often its built-in text readers). "
+                "Use sd3.5_medium.safetensors, the plain file, in ComfyUI's models/checkpoints folder.")
+    def shape(suffix):
+        v = next((h[k] for k in keys if k.endswith(suffix)), None)
+        return v.get("shape") if isinstance(v, dict) else None
+    width, pos = shape("x_embedder.proj.weight"), shape("pos_embed")
+    if not width or not pos or len(pos) < 2:
+        return "" if any("joint_blocks." in k for k in keys) else "This isn't an SD 3.5 Medium file. Pick one in step 1."
+    if width[0] != 1536:
+        return "This is SD 3.5 Large, which needs more graphics memory to train than 16 GB. Pick SD 3.5 Medium."
+    if pos[1] != 147456:
+        return "This is the older SD 3 Medium. Pick an SD 3.5 Medium file."
+    return ""
+
+
+def checkpoint_has_text_encoders(path):
+    """True when a checkpoint carries its own text encoders, False when it doesn't, None when unreadable."""
+    h = safetensors_header(path) if path and path.lower().endswith(".safetensors") else None
+    if h is None:
+        return None
+    return any(k.startswith(("text_encoders.", "conditioner.", "cond_stage_model.")) for k in h)
 
 
 def unet_problem(family, path):
@@ -231,7 +274,8 @@ def unet_problem(family, path):
         return "The trainer can only read .safetensors image model files. Pick one in step 1."
     if kind in (None, want, "other"):
         return ""   # unreadable or unfamiliar layouts are left to the trainer
-    return _UNET_PROBLEM.get((want, kind), "")
+    return _UNET_PROBLEM.get((want, kind)) or (f"This is a {_UNET_LABEL[kind]} file. Pick a {FAMILIES[family]['label']} "
+                                               f"file in step 1.")
 
 
 def model_info(services_cfg, folder, name, family=""):
@@ -246,7 +290,8 @@ def model_info(services_cfg, folder, name, family=""):
         raise TrainError("Unknown model file.")
     path = find_model(services_cfg, folder, os.path.join(*parts))
     if folder == "checkpoints":
-        return {"prediction": checkpoint_prediction(path)}
+        return {"prediction": checkpoint_prediction(path), "text_encoders": checkpoint_has_text_encoders(path),
+                "problem": checkpoint_problem(family, path) if family in FAMILIES else ""}
     return {"arch": lora_arch(path) if path else None}
 
 
@@ -657,7 +702,7 @@ def plan_settings(engine, n_images, strength="balanced", overrides=None, family=
         s = {"epochs": max(4, round(10 * k)), "batch_size": 2 if n_images >= 12 else 1, "learning_rate": 1e-4,
              "rank": 32, "alpha": 16, "resolution": 1024,
              "precision": "bf16", "optimizer": "adamw", "flip": False, "random_crop": True}
-        if FAMILIES.get(family, {}).get("unet"):   # FLUX.1 and Chroma: one picture at a time, more passes
+        if FAMILIES.get(family, {}).get("big"):   # FLUX.1, Chroma, Z-Image, SD 3.5: one picture at a time, more passes
             s.update({"epochs": min(80, max(8, round(1000 * k / max(1, n_images)))), "batch_size": 1,
                       "rank": 16, "alpha": 16})
             s["save_every"] = max(1, round(s["epochs"] / 10))   # about ten versions to compare
@@ -716,6 +761,8 @@ def _onetrainer_config(job, ds_dir, model_path, s):
     opt = {"adamw": "ADAMW", "adamw8bit": "ADAMW_8BIT", "adafactor": "ADAFACTOR", "prodigy": "PRODIGY"}.get(s.get("optimizer", "adamw"), "ADAMW")
     cfg.setdefault("optimizer", {})["optimizer"] = opt
     cfg["optimizer"]["fused"] = opt == "ADAMW"          # fused kernels only exist for plain AdamW
+    if FAMILIES.get(job["family"], {}).get("model_type"):
+        cfg["model_type"] = FAMILIES[job["family"]]["model_type"]
     repo = FAMILIES.get(job["family"], {}).get("repo")
     if repo:   # text encoders and VAE from Hugging Face, the image model from the ComfyUI file
         cfg["base_model_name"] = repo
@@ -898,6 +945,9 @@ def start_job(data, services_cfg, req):
                 raise TrainError(why)
         elif engine == "onetrainer":
             model_path = find_model(services_cfg, "checkpoints", req.get("model", ""))
+            why = checkpoint_problem(family, model_path)
+            if why:
+                raise TrainError(why)
         if engine == "onetrainer":
             if not model_path:
                 raise TrainError(f"Checkpoint not found: {req.get('model')}")
