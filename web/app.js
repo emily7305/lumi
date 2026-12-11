@@ -1697,16 +1697,38 @@ async function chatImage(c, prompt) {
 // ==== Images
 const BUILTIN = '__builtin__';   // checkpoint workflow (SDXL / Illustrious)
 const QWEN = '__qwen21__';       // Qwen Image 2.1 (unet + Qwen3-VL text encoder + VAE)
-const WF_DEFAULTS = {
-  [QWEN]: { steps: 25, cfg: 1, sampler: 'euler', scheduler: 'simple' },
-  [BUILTIN]: { steps: 30, cfg: 6, sampler: 'dpmpp_2m', scheduler: 'karras' },
+const PONY = '__pony__', NOOB = '__noobai__';   // SDXL-type checkpoints with their own prompt tags
+// Model types, shared by the Images and LoRA tabs. arch: models whose LoRAs can load into each other.
+const MODEL_TYPES = {
+  sdxl: { label: 'Illustrious / SDXL', short: 'SDXL', arch: 'sdxl' },
+  pony: { label: 'Pony Diffusion', short: 'Pony', arch: 'sdxl' },
+  noobai: { label: 'NoobAI', short: 'NoobAI', arch: 'sdxl' },
+  qwen21: { label: 'Qwen Image 2.1', short: 'Qwen', arch: 'qwen' },
 };
-const isBuiltinWf = id => id === BUILTIN || id === QWEN;
+const ARCH_LABEL = { sdxl: 'SDXL-type models', sd15: 'SD 1.5', sd3: 'SD 3', flux: 'FLUX.1', chroma: 'Chroma', zimage: 'Z-Image', lumina2: 'Lumina 2', qwen: 'Qwen Image' };
+// The built-in recipes, in menu order. kind: 'ckpt' uses the Art model list, 'qwen' the Qwen file lists.
+// pos / neg: the model's own quality tags, added at the start of the prompts unless 'has' finds them there.
+const RECIPES = {
+  [QWEN]: { label: 'Qwen Image 2.1', family: 'qwen21', kind: 'qwen', tag: 'qwen', d: { steps: 25, cfg: 1, sampler: 'euler', scheduler: 'simple' } },
+  [BUILTIN]: { label: 'Checkpoint: SDXL / Illustrious', family: 'sdxl', kind: 'ckpt', tag: 'sdxl', d: { steps: 30, cfg: 6, sampler: 'dpmpp_2m', scheduler: 'karras' } },
+  [PONY]: { label: 'Checkpoint: Pony Diffusion', family: 'pony', kind: 'ckpt', tag: 'pony', guess: /pony/i, anime: true,
+    d: { steps: 25, cfg: 7, sampler: 'euler_ancestral', scheduler: 'normal' },
+    pos: 'score_9, score_8_up, score_7_up, rating_safe', neg: 'score_6, score_5, score_4', has: /\bscore_9\b/i, hasNeg: /\bscore_[456]\b/i,
+    note: 'Adds Pony\u2019s quality tags (score_9, score_8_up, score_7_up) and rating_safe to the start of your prompt.' },
+  [NOOB]: { label: 'Checkpoint: NoobAI', family: 'noobai', kind: 'ckpt', tag: 'noobai', guess: /noob/i, anime: true, pred: true,
+    d: { steps: 28, cfg: 5, sampler: 'euler', scheduler: 'normal' },
+    pos: 'masterpiece, best quality, newest, absurdres, highres', neg: 'worst quality, low quality, old, early', has: /\bmasterpiece\b/i, hasNeg: /\bworst quality\b/i,
+    note: 'Adds NoobAI\u2019s quality tags (masterpiece, best quality, newest) to the start of your prompt. Standard and v-prediction files both work: see Fine-tune.' },
+};
+const WF_DEFAULTS = Object.fromEntries(Object.entries(RECIPES).map(([id, r]) => [id, r.d]));
+const isBuiltinWf = id => id in RECIPES;
+const isCkptWf = id => RECIPES[id]?.kind === 'ckpt';
+const recipeForFamily = fam => Object.keys(RECIPES).find(id => RECIPES[id].family === fam);
+const withTags = (text, tags, has) => !tags || has.test(text) ? text : text.trim() ? `${tags}, ${text}` : tags;
 function renderWfSelect() {
   const want = LS.get('imgSettings', {}).wf || QWEN;
   $('#wfSelect').innerHTML =
-    `<option value="${QWEN}">Qwen Image 2.1</option>` +
-    `<option value="${BUILTIN}">Checkpoint: SDXL / Illustrious</option>` +
+    Object.entries(RECIPES).map(([id, r]) => `<option value="${id}">${esc(r.label)}</option>`).join('') +
     workflows.map(w => `<option value="${w.id}">Custom: ${esc(w.name)}</option>`).join('') +
     `<option value="${IMPORT_WF}">Import a ComfyUI workflow…</option>`;
   $('#wfSelect').value = isBuiltinWf(want) || workflows.some(w => w.id === want) ? want : QWEN;
@@ -1746,9 +1768,12 @@ function comfyOfflinePickers() {
   updateQwenFilesSummary();
 }
 function onWfChange() {
-  const wf = $('#wfSelect').value;
-  $('#builtinOpts').hidden = wf !== BUILTIN;
+  const wf = $('#wfSelect').value, r = RECIPES[wf];
+  $('#builtinOpts').hidden = !isCkptWf(wf);
   $('#qwenOpts').hidden = wf !== QWEN;
+  $('#recipeNote').hidden = !r?.note; $('#recipeNote').textContent = r?.note || '';
+  $('#predBox').hidden = $('#predHint').hidden = !r?.pred;
+  if (r?.pred) updatePredHint();
   $('#samplerOpts').hidden = !isBuiltinWf(wf);
   $('#deleteWf').hidden = isBuiltinWf(wf);
   $('#overrideSize').closest('.checkline').hidden = isBuiltinWf(wf);
@@ -1757,13 +1782,48 @@ function onWfChange() {
   updateFineSummary();
   updateQwenFilesSummary();
   // The big square sizes only suit Qwen Image; SDXL checkpoints fall apart above ~1 MP.
-  const qs = $('#sizeQwen'); if (qs) qs.disabled = wf === BUILTIN;
+  const qs = $('#sizeQwen'); if (qs) qs.disabled = isCkptWf(wf);
   if (refsReady && imgMode !== 'edit') { renderEditRefs(); renderGallery(); }   // reference images are Qwen only
 }
+// Each checkpoint recipe remembers its own art model, so Pony and NoobAI don't share one file.
+function restoreRecipeCkpt() {
+  const wf = $('#wfSelect').value, r = RECIPES[wf];
+  if (r?.kind !== 'ckpt') return;
+  const has = v => v && [...$('#ckpt').options].some(o => o.value === v);
+  const mem = LS.get('recipeCkpt', {})[wf];
+  const want = has(mem) ? mem : r.guess && !r.guess.test($('#ckpt').value) ? comfy.ckpts.find(c => r.guess.test(c)) : null;
+  if (want && want !== $('#ckpt').value) { $('#ckpt').value = want; saveImgForm(); }
+  if (r.pred) updatePredHint();
+}
+$('#ckpt').addEventListener('change', () => {
+  const wf = $('#wfSelect').value;
+  if (isCkptWf(wf)) LS.set('recipeCkpt', { ...LS.get('recipeCkpt', {}), [wf]: $('#ckpt').value });
+  if (RECIPES[wf]?.pred) updatePredHint();
+});
+// Standard or v-prediction: Auto reads it from the checkpoint file (the server looks for the v_pred key).
+var ckptPred = {};   // checkpoint -> 'v' | 'eps' | null. var: onWfChange can run before this line has
+async function ckptPrediction(ckpt) {
+  if (!ckpt) return null;
+  if (!(ckpt in ckptPred)) {
+    try { ckptPred[ckpt] = (await api('/api/train/model_info?folder=checkpoints&name=' + encodeURIComponent(ckpt))).prediction ?? null; }
+    catch { return null; }   // not remembered, so the next look tries again
+  }
+  return ckptPred[ckpt];
+}
+async function updatePredHint() {
+  const ckpt = $('#ckpt').value, el = $('#predHint');
+  if ($('#predMode').value !== 'auto') { el.textContent = 'Set by hand. Auto reads it from the art model file.'; return; }
+  el.textContent = 'Auto: reading the art model file…';
+  const found = await ckptPrediction(ckpt);
+  if (ckpt !== $('#ckpt').value || $('#predMode').value !== 'auto') return;
+  el.textContent = found === 'v' ? 'Auto: this art model uses v-prediction.' : found === 'eps' ? 'Auto: this art model uses standard prediction.'
+    : 'Auto: Lumi couldn\u2019t read the file, so ComfyUI decides.';
+}
+$('#predMode').addEventListener('change', updatePredHint);
 // The Model fold says what's picked even when it's closed, so the panel can stay short.
 function updateModelSummary() {
   const wf = $('#wfSelect').value, label = $('#wfSelect').selectedOptions[0]?.textContent || '';
-  const name = wf === BUILTIN ? ($('#ckpt').value ? label.replace(/^Checkpoint:\s*/, '') : '')
+  const name = isCkptWf(wf) ? ($('#ckpt').value ? label.replace(/^Checkpoint:\s*/, '') : '')
     : wf === QWEN ? ($('#qUnet').value ? label.replace(/\s*\(.*\)$/, '') : '')
     : label.replace(/^Custom:\s*/, '');
   const loras = $$('#loraRows .lora-row').length;
@@ -1789,6 +1849,7 @@ $('#wfSelect').onchange = e => {
     return;
   }
   $('#wfSelect').dataset.prev = $('#wfSelect').value;
+  restoreRecipeCkpt();
   const d = WF_DEFAULTS[$('#wfSelect').value];
   if (d) {   // switching model family -> load that family's recommended sampler settings
     $('#steps').value = d.steps; $('#cfg').value = d.cfg;
@@ -1828,7 +1889,7 @@ $('#sizePreset').onchange = () => { $$('.custom-size').forEach(e => e.hidden = $
 
 // Selects filled from ComfyUI later; their saved values are applied in loadComfyInfo().
 const COMFY_SELECTS = ['ckpt', 'sampler', 'scheduler', 'qUnet', 'qClip', 'qVae'];
-const IMG_FIELDS = ['imgPrompt', 'imgNeg', 'sizePreset', 'width', 'height', 'batch', 'steps', 'cfg', 'seed', 'editRes', ...COMFY_SELECTS];
+const IMG_FIELDS = ['imgPrompt', 'imgNeg', 'sizePreset', 'width', 'height', 'batch', 'steps', 'cfg', 'seed', 'editRes', 'predMode', ...COMFY_SELECTS];
 function readImageForm() {
   let [w, h] = $('#sizePreset').value === 'custom' ? [+$('#width').value, +$('#height').value] : $('#sizePreset').value.split('x').map(Number);
   const cfg = parseFloat($('#cfg').value);
@@ -1836,7 +1897,7 @@ function readImageForm() {
     wf: $('#wfSelect').value, prompt: $('#imgPrompt').value.trim(), negative: $('#imgNeg').value.trim(),
     width: w || 1024, height: h || 1024, batch: Math.max(1, Math.min(8, +$('#batch').value || 1)),
     steps: +$('#steps').value || 25, cfg: Number.isFinite(cfg) ? cfg : 1, seed: Number($('#seed').value),
-    ckpt: $('#ckpt').value, sampler: $('#sampler').value, scheduler: $('#scheduler').value,
+    ckpt: $('#ckpt').value, sampler: $('#sampler').value, scheduler: $('#scheduler').value, pred: $('#predMode').value,
     unet: $('#qUnet').value, clip: $('#qClip').value, vae: $('#qVae').value,
     mode: imgMode, refs: refsOn() ? [...curRefs()] : [], editRes: +$('#editRes').value, loras: imgLoras.map(l => ({ ...l })),
     overrideSize: $('#overrideSize').checked, unload: $('#unloadBeforeImg').checked,
@@ -1963,16 +2024,29 @@ $('#presetDel').onclick = () => {
 };
 renderPresets('');
 
+// Checkpoint recipes (SDXL, Pony, NoobAI). p.pred: 'v' or 'eps' to set the prediction type; anything else leaves
+// it to ComfyUI, which reads the same v_pred key from the file.
 function builtinGraph(p) {
-  return {
+  const r = RECIPES[p.wf] || RECIPES[BUILTIN];
+  const g = {
     '4': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: p.ckpt } },
     '5': { class_type: 'EmptyLatentImage', inputs: { width: p.width, height: p.height, batch_size: p.batch } },
-    '6': { class_type: 'CLIPTextEncode', inputs: { text: p.prompt, clip: ['4', 1] } },
-    '7': { class_type: 'CLIPTextEncode', inputs: { text: p.negative, clip: ['4', 1] } },
+    '6': { class_type: 'CLIPTextEncode', inputs: { text: withTags(p.prompt, r.pos, r.has), clip: ['4', 1] } },
+    '7': { class_type: 'CLIPTextEncode', inputs: { text: withTags(p.negative, r.neg, r.hasNeg), clip: ['4', 1] } },
     '3': { class_type: 'KSampler', inputs: { seed: p.seed, steps: p.steps, cfg: p.cfg, sampler_name: p.sampler, scheduler: p.scheduler, denoise: 1, model: ['4', 0], positive: ['6', 0], negative: ['7', 0], latent_image: ['5', 0] } },
     '8': { class_type: 'VAEDecode', inputs: { samples: ['3', 0], vae: ['4', 2] } },
     '9': { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },   // server saves it to your output folder
   };
+  if (r.pred && (p.pred === 'v' || p.pred === 'eps')) {
+    const v = p.pred === 'v';
+    g['10'] = { class_type: 'ModelSamplingDiscrete', inputs: { model: ['4', 0], sampling: v ? 'v_prediction' : 'eps', zsnr: v } };
+    g['3'].inputs.model = ['10', 0];
+    if (v) {   // keeps colours from burning out at normal prompt strengths
+      g['11'] = { class_type: 'RescaleCFG', inputs: { model: ['10', 0], multiplier: 0.7 } };
+      g['3'].inputs.model = ['11', 0];
+    }
+  }
+  return g;
 }
 
 // Mirrors ComfyUI's official "Text to Image (Qwen Image 2.1)" template (minus its optional prompt-enhancer branch).
@@ -2204,20 +2278,46 @@ async function loadLoraList() {
   renderLoraRows();
   window.rpComfyChanged?.();   // the Roleplay pictures panel lists these models and LoRAs too
 }
+// What a LoRA was made for: Lumi's own LoRAs know their model type; a downloaded one counts only when its file
+// says so clearly (modelspec or kohya metadata). Unknown means no note.
+var loraArch = {};   // downloaded LoRA -> arch, or null when the file doesn't say
+function loraBase(name) {
+  const m = loraMeta(name);
+  if (MODEL_TYPES[m?.family]) return { family: m.family, arch: MODEL_TYPES[m.family].arch };
+  if (!(name in loraArch)) {
+    loraArch[name] = null;
+    api('/api/train/model_info?folder=loras&name=' + encodeURIComponent(name))
+      .then(j => { if (j.arch) { loraArch[name] = j.arch; renderLoraRows(); } }, () => {});
+  }
+  return loraArch[name] ? { arch: loraArch[name] } : null;
+}
+const baseLabel = b => b.family ? MODEL_TYPES[b.family].label : ARCH_LABEL[b.arch] || b.arch;
+const basesDiffer = (a, b) => a.arch !== b.arch || (a.family && b.family && a.family !== b.family);
+function loraNote(b, fam) {
+  if (!b || !MODEL_TYPES[fam]) return '';
+  const t = MODEL_TYPES[fam];
+  if (b.arch !== t.arch) return `Problem: this LoRA was trained for ${baseLabel(b)} and won't work with this model`;
+  if (b.family && b.family !== fam) return `Made for ${baseLabel(b)}, so it may look different with ${t.label}`;
+  return '';
+}
 function renderLoraRows() {
-  const fam = $('#wfSelect').value === QWEN || imgMode === 'edit' ? 'qwen21' : $('#wfSelect').value === BUILTIN ? 'sdxl' : null;
+  const fam = imgMode === 'edit' ? 'qwen21' : RECIPES[$('#wfSelect').value]?.family || null;
+  const bases = imgLoras.map(l => loraBase(l.name));
+  const notes = bases.map(b => loraNote(b, fam));
+  const known = bases.filter(Boolean);
+  const mixed = !notes.some(Boolean) && known.some(a => known.some(b => basesDiffer(a, b)));
   $('#loraRows').innerHTML = imgLoras.map((l, i) => {
     const m = loraMeta(l.name);
-    const warn = m && fam && m.family !== fam ? `<small data-asset="A031">Problem: this LoRA was trained for ${m.family === 'qwen21' ? 'Qwen Image' : 'SDXL/Illustrious'} and won't work with this model</small>` : '';
+    const warn = notes[i] ? `<small data-asset="A031">${esc(notes[i])}</small>` : '';
     const short = esc(l.name.split(/[\\/]/).pop().replace(/\.safetensors$/, ''));
     return `<div class="lora-row" title="${esc(l.name)}${m?.trigger ? ' · trigger: ' + esc(m.trigger) : ''}">
       <span class="ellipsis text-2">${short}${m?.trigger ? ` <span class="muted">(${esc(m.trigger)})</span>` : ''}</span>
       <input type="range" min="0" max="1.5" step="0.05" value="${Math.min(1.5, Math.max(0, l.strength))}" data-lr="${i}" title="Drag to set the strength" aria-label="Strength of ${short}">
       <input type="number" class="input lora-num" min="-2" max="3" step="0.05" value="${l.strength}" data-ln="${i}" title="Strength: type a value (slider covers 0–1.5)" aria-label="Strength of ${short}, typed">
       <button class="x" data-lx="${i}" title="Remove" aria-label="Remove ${short}" data-asset="A013">Remove</button>${warn}</div>`;
-  }).join('');
+  }).join('') + (mixed ? '<small class="lora-mix">These LoRAs were made for different model types, so they may not mix well.</small>' : '');
   $('#loraAdd').innerHTML = '<option value="">Add a LoRA…</option>' + allLoras.filter(n => !imgLoras.some(l => l.name === n))
-    .map(n => { const m = loraMeta(n); return `<option value="${esc(n)}">${esc(n.replace(/\.safetensors$/, ''))}${m ? ` · ${m.family === 'qwen21' ? 'Qwen' : 'SDXL'}` : ''}</option>`; }).join('');
+    .map(n => { const m = loraMeta(n); return `<option value="${esc(n)}">${esc(n.replace(/\.safetensors$/, ''))}${m ? ` · ${MODEL_TYPES[m.family]?.short || 'SDXL'}` : ''}</option>`; }).join('');
   if (!allLoras.length) $('#loraAdd').innerHTML = (!comfy.samplers.length ? '<option value="">LoRAs show up once ComfyUI is running</option>' : '<option value="">No LoRAs yet: make one in the LoRA tab</option>');
 }
 $('#loraAdd').onchange = e => {
@@ -2262,8 +2362,9 @@ async function generateImages(p, onStatus = () => {}) {
     if (!p.unet || !p.clip || !p.vae) throw new Error("Pick the image model, text reader and colour decoder under Look. If those lists are empty, ComfyUI isn't running yet.");
     graph = qwenGraph(p);
     if (p.refs?.length) addQwenRefs(graph, p.refs);   // a new picture at the chosen size; the references only guide it
-  } else if (p.wf === BUILTIN) {
+  } else if (isCkptWf(p.wf)) {
     if (!p.ckpt) throw new Error('No art model (checkpoint) is picked. If the list is empty, start ComfyUI and put a model in its models/checkpoints folder.');
+    if (RECIPES[p.wf].pred && !['v', 'eps'].includes(p.pred)) p.pred = await ckptPrediction(p.ckpt) === 'v' ? 'v' : null;   // Auto
     graph = builtinGraph(p);
   } else {
     const w = workflows.find(x => x.id === p.wf);
@@ -2304,7 +2405,7 @@ async function generateImages(p, onStatus = () => {}) {
       }
       // ComfyUI only previews (temp folder); the app's server saves each image into your output folder.
       onStatus('Saving to your folder…');
-      const tag = p.mode === 'edit' ? 'edit' : p.wf === QWEN ? 'qwen' : p.wf === BUILTIN ? 'sdxl' : 'custom';
+      const tag = p.mode === 'edit' ? 'edit' : RECIPES[p.wf]?.tag || 'custom';
       const images = [];
       for (const im of all) {
         const s = await api('/api/save', { json: { filename: im.filename, subfolder: im.subfolder || '', type: im.type, tag } });
@@ -2366,7 +2467,7 @@ $('#genBtn').onclick = async () => {
 $('#imgPrompt').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#genBtn').click(); });
 
 function addToGallery(res) {
-  const wfName = res.mode === 'edit' ? 'Qwen Image 2.1 edit' : res.wf === QWEN ? 'Qwen Image 2.1' : res.wf === BUILTIN ? $('#ckpt').value : (workflows.find(w => w.id === res.wf)?.name || 'workflow');
+  const wfName = res.mode === 'edit' ? 'Qwen Image 2.1 edit' : res.wf === QWEN ? 'Qwen Image 2.1' : isCkptWf(res.wf) ? $('#ckpt').value : (workflows.find(w => w.id === res.wf)?.name || 'workflow');
   for (const im of res.images.slice().reverse()) {
     gallery.unshift({ id: uid(), url: im.url, fileId: im.fileId, path: im.path, prompt: res.prompt, negative: res.negative, seed: res.seed, w: res.width, h: res.height, model: wfName, mode: res.mode, time: Date.now() });
   }
@@ -2514,8 +2615,8 @@ $('#enhanceBtn').onclick = async () => {
   const model = settings.enhanceModel || $('#chatModel').value;
   if (!model) return toastError(null, 'No chat model is available to write the prompt. Is Ollama running?');
   const btn = $('#enhanceBtn'); btn.disabled = true; setLabel(btn, 'Enhancing…');
-  const ckpt = ($('#wfSelect').value === BUILTIN ? $('#ckpt').value : '').toLowerCase();
-  const anime = /illustrious|pony|anime|wai|noob/.test(ckpt);
+  const ckpt = (isCkptWf($('#wfSelect').value) ? $('#ckpt').value : '').toLowerCase();
+  const anime = RECIPES[$('#wfSelect').value]?.anime || /illustrious|pony|anime|wai|noob/.test(ckpt);
   try {
     let out = await ollamaOnce(model, [
       { role: 'system', content: imgMode === 'edit'
@@ -2715,7 +2816,10 @@ function useImageSettings(i) {
   if (i.mode === 'edit' && imgMode !== 'edit') setImgMode('edit');
   if (i.mode !== 'edit' && imgMode === 'edit') setImgMode('create');
   const m = i.models || {};
-  if (m.checkpoint) { $('#wfSelect').value = BUILTIN; $('#wfSelect').onchange(); if ([...$('#ckpt').options].some(o => o.value === m.checkpoint)) $('#ckpt').value = m.checkpoint; }
+  if (m.checkpoint) {   // stays on Pony or NoobAI when one of those is picked
+    if (!isCkptWf($('#wfSelect').value)) { $('#wfSelect').value = BUILTIN; $('#wfSelect').onchange(); }
+    if ([...$('#ckpt').options].some(o => o.value === m.checkpoint)) { $('#ckpt').value = m.checkpoint; $('#ckpt').dispatchEvent(new Event('change', { bubbles: true })); }
+  }
   else if (m['image model']) {
     if ($('#wfSelect').value !== QWEN) { $('#wfSelect').value = QWEN; $('#wfSelect').onchange(); }
     for (const [sel, v] of [['#qUnet', m['image model']], ['#qClip', m['text encoder']], ['#qVae', m.vae]])

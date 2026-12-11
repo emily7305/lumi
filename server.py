@@ -682,8 +682,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def _train_get(self, sub):
         try:
             if sub == "info":
-                return self._json(200, {"engines": trainer.engines(DATA), "job": trainer.current(),
-                                        "loras_dir": trainer.loras_dir(DATA["services"])})
+                return self._json(200, {"engines": trainer.engines(DATA), "families": trainer.family_status(DATA),
+                                        "job": trainer.current(), "loras_dir": trainer.loras_dir(DATA["services"])})
+            if sub == "model_info":
+                q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                return self._json(200, trainer.model_info(DATA["services"], q.get("folder", [""])[0], q.get("name", [""])[0]))
             if sub == "datasets":
                 return self._json(200, {"datasets": trainer.list_datasets()})
             if sub.startswith("dataset/"):
@@ -890,8 +893,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if a == "undo_clear":
                 return self._json(200, {"restored": trainer.undo_clear(body["name"])})
             if a == "plan":
-                eng = "onetrainer" if body.get("family") == "sdxl" else "aitoolkit"
-                return self._json(200, trainer.plan_settings(eng, int(body.get("images", 20)), body.get("strength", "balanced")))
+                fam = body.get("family")
+                eng = trainer.engine_for(fam)
+                if not eng:
+                    raise trainer.TrainError("Lumi can't train LoRAs for that model type.")
+                return self._json(200, trainer.plan_settings(eng, int(body.get("images", 20)), body.get("strength", "balanced"), family=fam))
             if a == "start":
                 if safety.adult_file(trainer.run_name(body)):
                     return self._json(400, {"error": NAME_REFUSED})

@@ -1,6 +1,7 @@
 /* Lumi, Train LoRA tab: a 5-step wizard around trainer.py.
    Uses helpers from app.js: $, $$, esc, api, LS, models, comfy, gallery, ollamaOnce, splitThink, generateImages,
-   openLightbox, loadLoraList, studioLoras, imgLoras, showView, STUDIO_TOKEN, QWEN, BUILTIN. */
+   openLightbox, loadLoraList, studioLoras, imgLoras, showView, STUDIO_TOKEN, QWEN, BUILTIN, MODEL_TYPES, RECIPES,
+   recipeForFamily. */
 'use strict';
 (() => {
 
@@ -10,7 +11,17 @@ let step = 1;
 let plan = null;
 let poll = 0;
 const dims = {};          // file -> [w, h]
-const FAM = { sdxl: 'Illustrious / SDXL', qwen21: 'Qwen Image 2.1' };
+// The model types a LoRA can be trained for, in card order. files: 'ckpt' trains from one checkpoint file,
+// 'qwen' from the Qwen Image files picked on the Images tab. eng: the trainer (trainer.py FAMILIES).
+const TRAIN_TYPES = {
+  sdxl: { blurb: 'Best for anime & illustration. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /illustrious/i },
+  pony: { blurb: 'Cartoon and anime styles, with score tags. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /pony/i },
+  noobai: { blurb: 'Anime, knows many characters. Standard or v-prediction. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /noob/i },
+  qwen21: { blurb: 'Photoreal, text, complex scenes. Slower: ~1–3 h. Weaker at anime styles.', eng: 'aitoolkit', files: 'qwen' },
+};
+const FAM = Object.fromEntries(Object.keys(TRAIN_TYPES).map(f => [f, MODEL_TYPES[f].label]));
+const ckptFam = f => TRAIN_TYPES[f]?.files === 'ckpt';
+const byEpochs = f => TRAIN_TYPES[f]?.eng === 'onetrainer';   // OneTrainer counts passes; ai-toolkit counts steps
 const imgUrl = f => `/api/train/img/${encodeURIComponent(proj.name)}/${encodeURIComponent(f)}?t=${encodeURIComponent(STUDIO_TOKEN)}`;
 const THUMB_W = 384;   // width of the small cached previews in grids; the lightbox still opens the full picture
 const thumbUrl = f => imgUrl(f) + '&w=' + THUMB_W;
@@ -262,14 +273,15 @@ async function refreshSide() {
   } catch {}
   const ls = Object.values(studioLoras).sort((a, b) => b.created - a.created);
   $('#trLoras').innerHTML = ls.map(l => `<div class="tr-item" data-l="${esc(l.file)}" title="Click to use it in the Images tab">
-      <span class="n">${esc(l.file.replace(/\.safetensors$/, ''))}<br><small>${esc(l.trigger || '')} · ${l.family === 'qwen21' ? 'Qwen' : 'SDXL'}</small></span>
+      <span class="n">${esc(l.file.replace(/\.safetensors$/, ''))}<br><small>${esc(l.trigger || '')} · ${MODEL_TYPES[l.family]?.short || 'SDXL'}</small></span>
       <span class="item-acts"><button data-l-ren="${esc(l.file)}" title="Rename LoRA" aria-label="Rename LoRA" data-asset="A017">Rename</button><button data-l-del="${esc(l.file)}" title="Delete LoRA" aria-label="Delete LoRA" data-asset="A018">Delete</button></span></div>`).join('')
     || '<div class="small muted">LoRAs you train will show up here.</div>';
   const e = info.engines || {};
   $('#trEngines').innerHTML = `SDXL trainer: ${e.onetrainer?.ready ? 'ready' : 'not installed'}<br>Qwen Image trainer: ${e.aitoolkit?.ready ? 'ready' : 'not installed'}`;
   $$('#trFamily .eng').forEach(el => {
-    const ok = e[el.dataset.eng]?.ready;
-    el.textContent = ok ? 'Ready' : 'Trainer not installed';
+    const st = info.families?.[el.closest('button').dataset.f] || { ready: e[el.dataset.eng]?.ready, why: 'Trainer not installed' };
+    const ok = st.ready;
+    el.textContent = ok ? 'Ready' : st.why;
     el.style.color = ok ? 'var(--c-done)' : 'var(--c-wait)';
     el.closest('button').disabled = !ok;
   });
@@ -336,8 +348,9 @@ $('#trLoras').onclick = async e => {
   LS.set('imgLoras', imgLoras);
   const fam = studioLoras[it.dataset.l]?.family;
   showView('image');
-  if (fam === 'sdxl' && imgMode === 'edit') setImgMode('create');   // image editing only exists for Qwen
-  if (fam && $('#wfSelect').value !== (fam === 'qwen21' ? QWEN : BUILTIN)) { $('#wfSelect').value = fam === 'qwen21' ? QWEN : BUILTIN; $('#wfSelect').onchange(); }
+  if (fam && fam !== 'qwen21' && imgMode === 'edit') setImgMode('create');   // image editing only exists for Qwen
+  const wf = recipeForFamily(fam);
+  if (wf && $('#wfSelect').value !== wf) { $('#wfSelect').value = wf; $('#wfSelect').onchange(); }
   loadLoraList();
 };
 
@@ -425,7 +438,7 @@ async function validate(s) {
     if (K.cls === 'part' && !PARTS[m.part]) return fieldError($('#trPart'), 'Pick which part the LoRA should learn.');
     if (K.cls === 'need' && !cls) return fieldError($('#trClass'), K.clsMsg);
     if (!m.family) return fieldError($('#trFamily'), 'Pick the image model to train for.');
-    if (m.family === 'sdxl' && !$('#trModel').value) return fieldError($('#trModel'), 'Pick a base checkpoint.');
+    if (ckptFam(m.family) && !$('#trModel').value) return fieldError($('#trModel'), 'Pick a base checkpoint.');
     if (proj.isNew) {
       let exists = false;
       try { exists = (await api('/api/train/datasets')).datasets.some(d => d.name === name); }
@@ -435,7 +448,7 @@ async function validate(s) {
     // Anatomy: the part's name is the class word; cards without a class word save none
     const extra = { trigger: trig, classword: K.cls === 'part' ? PARTS[m.part].noun : K.cls === 'none' ? '' : cls };
     if (K.cls !== 'part' && m.part) m.part = '';   // dataset.json keeps keys it isn't sent, so clear it
-    if (m.family === 'sdxl') extra.model = $('#trModel').value;
+    if (ckptFam(m.family)) extra.model = $('#trModel').value;
     else Object.assign(extra, { model: $('#qUnet').value, clip: $('#qClip').value, vae: $('#qVae').value });
     const before = { ...m }, wasNew = proj.isNew;
     proj.name = name;
@@ -475,6 +488,8 @@ $('#trSuggest').onclick = () => { $('#trTrigger').value = suggestTrigger(); };
 // The cards, drawn once from TEACH; Anatomy's parts fill the "Which part?" list.
 $('#trKind').innerHTML = Object.entries(TEACH).map(([k, K]) =>
   `<button type="button" data-k="${k}" aria-pressed="false"><b>${esc(K.label)}</b><small>${esc(K.blurb)}</small></button>`).join('');
+$('#trFamily').innerHTML = Object.entries(TRAIN_TYPES).map(([f, T]) =>
+  `<button type="button" data-f="${f}"><b>${esc(MODEL_TYPES[f].label)}</b><small>${esc(T.blurb)}</small><i class="eng" data-eng="${T.eng}"></i></button>`).join('');
 $('#trPart').innerHTML = '<option value="">Pick a part</option>' + Object.entries(PARTS).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join('');
 $('#trKind').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { proj.meta.kind = b.dataset.k; renderStep1(); } };
 $('#trPart').onchange = e => { proj.meta.part = e.target.value; };
@@ -496,10 +511,11 @@ function renderStep1() {
   $('#trPartBox').hidden = K?.cls !== 'part';
   $('#trPart').value = PARTS[m.part] ? m.part : '';
   $('#trName').disabled = !proj.isNew;
-  $('#trModelBox').hidden = m.family !== 'sdxl';
+  $('#trModelBox').hidden = !ckptFam(m.family);
   const ck = comfy.ckpts || [];
   $('#trModel').innerHTML = ck.map(c => `<option>${esc(c)}</option>`).join('') || '<option value="">(no checkpoints found. Is ComfyUI running?)</option>';
-  const want = m.model && ck.includes(m.model) ? m.model : ck.find(c => /illustrious/i.test(c)) || ck[0];
+  const guess = TRAIN_TYPES[m.family]?.guess || /illustrious/i;
+  const want = m.model && ck.includes(m.model) ? m.model : ck.find(c => guess.test(c)) || ck[0];
   if (want) $('#trModel').value = want;
 }
 
@@ -1037,7 +1053,7 @@ $('#trRecap').onclick = () => autoCaption(true);
 $('#trStrength').onclick = async e => { const b = e.target.closest('[data-st]'); if (!b) return; proj.meta.strength = b.dataset.st; proj.meta.overrides = {}; await saveMeta(); renderStep4(); };
 const fmtDur = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 function estimate(p, n) {
-  if (proj.meta.family === 'sdxl') { const steps = Math.ceil(n / p.batch_size) * p.epochs; return [steps, steps * 1.9 * (p.batch_size / 2) + 60, steps * 2.4 + 120]; }
+  if (byEpochs(proj.meta.family)) { const steps = Math.ceil(n / p.batch_size) * p.epochs; return [steps, steps * 1.9 * (p.batch_size / 2) + 60, steps * 2.4 + 120]; }
   // measured on a 16 GB card (low-VRAM mode): ~1.15 s/step at 512 px; 1024 px is roughly 3x slower
   const big = !Array.isArray(p.resolution) || Math.max(...p.resolution) >= 1024;
   return [p.steps, p.steps * (big ? 2.2 : 1.15) + 240, p.steps * (big ? 4 : 1.6) + 420];
@@ -1048,8 +1064,8 @@ async function renderStep4() {
   plan = await post('plan', { family: m.family, images: proj.images.length, strength: m.strength || 'balanced' });
   Object.assign(plan, m.overrides || {});
   const [steps, lo, hi] = estimate(plan, proj.images.length);
-  const sd = m.family === 'sdxl';
-  $('#trPlan').innerHTML = `Training <b>${esc(FAM[m.family])}</b> on <b>${proj.images.length}</b> images with trigger <b>${esc(m.trigger)}</b>.<br>
+  const sd = byEpochs(m.family);
+  $('#trPlan').innerHTML = `Training <b>${esc(FAM[m.family] || m.family)}</b> on <b>${proj.images.length}</b> images with trigger <b>${esc(m.trigger)}</b>.<br>
     ${sd ? `<b>${plan.epochs}</b> passes over your images (~${steps} steps), saving a version after each pass.`
          : `<b>${plan.steps}</b> steps, saving a version every <b>${plan.save_every}</b> steps.`}<br>
     Estimated time: <b>${fmtDur(lo)} – ${fmtDur(hi)}</b>${sd ? '' : ' (includes about 4 min to load Qwen and cache your images)'}.`;
@@ -1066,6 +1082,7 @@ async function renderStep4() {
     ['optimizer', 'Optimizer', 'sel', [['adamw', 'AdamW'], ['adamw8bit', 'AdamW 8-bit (less graphics memory)'], ['adafactor', 'Adafactor'], ['prodigy', 'Prodigy (set LR to 1.0)']]],
     ['flip', 'Random flip: mirror images sometimes (avoid for text or one-sided details)', 'chk'],
     ['random_crop', 'Random crop: slight crop jitter for variety', 'chk'],
+    ...('prediction' in plan ? [['prediction', 'Noise type (prediction)', 'sel', [['auto', 'Auto (read from the checkpoint)'], ['eps', 'Standard'], ['v', 'V-prediction']]]] : []),
   ] : [
     ['steps', 'Steps', 'num', 50],
     ['save_every', 'Save every N steps', 'num', 50],
@@ -1114,7 +1131,7 @@ async function renderStep5() {
   if (!job || job.status === 'error') {
     const m = proj.meta;
     if (!plan) plan = await post('plan', { family: m.family, images: proj.images.length, strength: m.strength || 'balanced' });
-    $('#trSummary').innerHTML = `<b>${esc(proj.name)}</b> · ${esc(FAM[m.family])}${m.family === 'sdxl' ? ' · ' + esc(m.model || '') : ''}<br>
+    $('#trSummary').innerHTML = `<b>${esc(proj.name)}</b> · ${esc(FAM[m.family] || m.family)}${ckptFam(m.family) ? ' · ' + esc(m.model || '') : ''}<br>
       ${proj.images.length} images · ${proj.images.filter(i => hasCaption(i)).length} captioned · trigger <b>${esc(m.trigger)}</b> · ${esc((m.strength || 'balanced').replace('_', ' '))}` +
       (job?.status === 'error' ? `<div class="mt-2 pre-wrap err" data-asset="A031">Problem: the last attempt failed: ${esc(job.error || '')}</div>` : '');
   }
@@ -1360,8 +1377,11 @@ $('#trCompare').onclick = async () => {
     status.textContent = 'Preparing versions for ComfyUI…';
     const staged = await post('stage', { id: j.id });
     proj.job = Object.assign(j, staged);
+    const wf = recipeForFamily(m.family), d = RECIPES[wf]?.d;
     const base = m.family === 'sdxl'
       ? { wf: BUILTIN, ckpt: m.model, steps: 28, cfg: 6, sampler: 'dpmpp_2m', scheduler: 'karras', negative: 'lowres, bad anatomy, blurry, watermark, text' }
+      : ckptFam(m.family)   // Pony, NoobAI: that recipe's own settings and tags, and the run's prediction type
+      ? { wf, ckpt: j.base_model || m.model, steps: d.steps, cfg: d.cfg, sampler: d.sampler, scheduler: d.scheduler, pred: j.prediction || 'auto', negative: 'lowres, bad anatomy, blurry, watermark, text' }
       : { wf: QWEN, unet: m.model || $('#qUnet').value, clip: m.clip || $('#qClip').value, vae: m.vae || $('#qVae').value, steps: 25, cfg: 1, sampler: 'euler', scheduler: 'simple', negative: '' };
     const prompt = $('#trCmpPrompt').value.trim(), strength = +$('#trCmpStrength').value, seed = +$('#trCmpSeed').value || 42;
     const grid = $('#trCmpGrid');

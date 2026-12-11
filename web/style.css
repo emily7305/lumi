@@ -749,6 +749,7 @@ details.thinking .think-body { white-space: pre-wrap; margin-top: var(--sp-2); m
 .lora-row input[type=range] { width: 100%; }
 #loraRows:empty + #loraAddRow { margin-top: 0; }   /* no LoRAs yet: the box sits under its label like any other */
 .lora-row small { grid-column: 1 / -1; color: var(--c-wait); font-size: var(--fs-1); margin-top: calc(-1 * var(--sp-0)); }
+.lora-mix { display: block; margin-top: var(--sp-2); color: var(--c-wait); font-size: var(--fs-1); }
 
 #reloadBanner { position: fixed; top: var(--sp-3); left: 50%; transform: translateX(-50%); z-index: 100; background: var(--c-surface-1); color: var(--c-text);
   border: 1px solid var(--c-wait); border-radius: var(--r-3); padding: var(--sp-2) var(--sp-4); display: flex; gap: var(--sp-3); align-items: center; box-shadow: var(--shadow-float); }

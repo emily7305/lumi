@@ -352,6 +352,7 @@
             <label for="ckpt">Art model <span class="muted">(checkpoint)</span></label>
             <div class="pick-row"><select id="ckpt" class="input"></select>
               <button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for art models" aria-label="Check again for art models">Check again</button></div>
+            <p class="field-hint" id="recipeNote" hidden></p>
           </div>
           <div id="qwenOpts">
             <label for="qUnet">Image model</label>
@@ -417,7 +418,10 @@
             </div>
             <div class="grid2">
             <div><label for="seed">Seed <span class="muted">(−1 = random)</span></label><input id="seed" class="input" type="number" value="-1"></div>
+            <div id="predBox" hidden><label for="predMode">Noise type <span class="muted">(prediction)</span></label>
+              <select id="predMode" class="input" aria-describedby="predHint"><option value="auto">Auto</option><option value="eps">Standard</option><option value="v">V-prediction</option></select></div>
             </div>
+            <p class="field-hint flush" id="predHint" hidden></p>
             <p class="field-hint flush">The defaults are good. The same seed and settings give the same picture again.</p>
             <div class="checkline"><label><input id="overrideSize" type="checkbox" checked> Use this size in the workflow</label></div>
           <label class="checkline" ><input id="unloadBeforeImg" type="checkbox" aria-describedby="swapHint" checked> Auto-swap GPU between chat and images</label>
@@ -598,10 +602,7 @@
               <div id="trClassBox"><label for="trClass">What is it, in one or two words? <span class="muted" id="trClassHint">(e.g. "cat", "woman", "red mug")</span></label><input id="trClass" class="input" placeholder="e.g. cat"></div>
             </div>
             <h3 class="mt-5">Which image model?</h3>
-            <div class="cards" id="trFamily">
-              <button data-f="sdxl"><b>Illustrious / SDXL</b><small>Best for anime &amp; illustration. Fast: ~5–15 min.</small><i class="eng" data-eng="onetrainer"></i></button>
-              <button data-f="qwen21"><b>Qwen Image 2.1</b><small>Photoreal, text, complex scenes. Slower: ~1–3 h. Weaker at anime styles.</small><i class="eng" data-eng="aitoolkit"></i></button>
-            </div>
+            <div class="cards" id="trFamily"></div>   <!-- drawn from TRAIN_TYPES in train.js -->
             <div id="trModelBox" class="w-narrow"><label for="trModel">Base checkpoint</label><div class="pick-row"><select id="trModel" class="input"></select><button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for checkpoints" aria-label="Check again for checkpoints">Check again</button></div></div>
             <div class="tr-nav"><button id="trCancel" class="btn ghost" type="button" hidden title="Leave this new project without saving it">Cancel</button><span></span><button class="btn primary" data-next>Next: add images</button></div>
           </div>
