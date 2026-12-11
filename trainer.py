@@ -97,6 +97,7 @@ FAMILIES = {
     "sdxl": {"engine": "onetrainer", "label": "Illustrious / SDXL"},
     "pony": {"engine": "onetrainer", "label": "Pony Diffusion", "preset": "#sdxl 1.0 LoRA.json"},
     "noobai": {"engine": "onetrainer", "label": "NoobAI", "preset": "#sdxl 1.0 LoRA.json", "prediction": True},
+    "sd15": {"engine": "onetrainer", "label": "SD 1.5", "preset": "#sd 1.5 LoRA.json", "resolution": 512},
     "qwen21": {"engine": "aitoolkit", "label": "Qwen Image 2.1"},
 }
 ENGINE_NAMES = {"onetrainer": "The SDXL trainer (OneTrainer)", "aitoolkit": "The Qwen Image trainer (ai-toolkit)"}
@@ -596,6 +597,8 @@ def plan_settings(engine, n_images, strength="balanced", overrides=None, family=
              "precision": "bf16", "optimizer": "adamw", "flip": False, "random_crop": True}
         if FAMILIES.get(family, {}).get("prediction"):
             s["prediction"] = "auto"   # auto | eps | v (NoobAI comes in both kinds)
+        if FAMILIES.get(family, {}).get("resolution"):
+            s["resolution"] = FAMILIES[family]["resolution"]   # SD 1.5 learns at 512 px
     else:                          # Qwen Image 2.1 via ai-toolkit
         steps = int(min(2500, max(600, n_images * 40)) * k)
         steps = int(round(steps / 50.0) * 50)

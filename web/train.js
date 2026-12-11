@@ -17,6 +17,7 @@ const TRAIN_TYPES = {
   sdxl: { blurb: 'Best for anime & illustration. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /illustrious/i },
   pony: { blurb: 'Cartoon and anime styles, with score tags. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /pony/i },
   noobai: { blurb: 'Anime, knows many characters. Standard or v-prediction. Fast: ~5–15 min.', eng: 'onetrainer', files: 'ckpt', guess: /noob/i },
+  sd15: { blurb: 'Older and light, with many styles to build on. Fastest: ~3–8 min.', eng: 'onetrainer', files: 'ckpt', guess: /sd[-_ ]?v?1[-_.]?5|sd15/i, speed: 0.35 },
   qwen21: { blurb: 'Photoreal, text, complex scenes. Slower: ~1–3 h. Weaker at anime styles.', eng: 'aitoolkit', files: 'qwen' },
 };
 const FAM = Object.fromEntries(Object.keys(TRAIN_TYPES).map(f => [f, MODEL_TYPES[f].label]));
@@ -1053,7 +1054,10 @@ $('#trRecap').onclick = () => autoCaption(true);
 $('#trStrength').onclick = async e => { const b = e.target.closest('[data-st]'); if (!b) return; proj.meta.strength = b.dataset.st; proj.meta.overrides = {}; await saveMeta(); renderStep4(); };
 const fmtDur = s => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 function estimate(p, n) {
-  if (byEpochs(proj.meta.family)) { const steps = Math.ceil(n / p.batch_size) * p.epochs; return [steps, steps * 1.9 * (p.batch_size / 2) + 60, steps * 2.4 + 120]; }
+  if (byEpochs(proj.meta.family)) {   // speed: how much quicker a step is than SDXL at 1024 px
+    const steps = Math.ceil(n / p.batch_size) * p.epochs, k = TRAIN_TYPES[proj.meta.family]?.speed || 1;
+    return [steps, steps * 1.9 * k * (p.batch_size / 2) + 60, steps * 2.4 * k + 120];
+  }
   // measured on a 16 GB card (low-VRAM mode): ~1.15 s/step at 512 px; 1024 px is roughly 3x slower
   const big = !Array.isArray(p.resolution) || Math.max(...p.resolution) >= 1024;
   return [p.steps, p.steps * (big ? 2.2 : 1.15) + 240, p.steps * (big ? 4 : 1.6) + 420];
@@ -1397,7 +1401,8 @@ $('#trCompare').onclick = async () => {
       const cell = grid.querySelector(`[data-c="${CSS.escape(v.label)}"]`);
       cell.querySelector('.ph').innerHTML = '<div><span class="lamp working" aria-hidden="true"></span>Rendering…</div>';
       try {
-        const res = await generateImages({ ...base, prompt, seed, width: 1024, height: 1024, batch: 1, mode: 'create', noSave: true, unload: true,
+        const px = RECIPES[base.wf]?.small ? 512 : 1024;   // SD 1.5 draws at 512
+        const res = await generateImages({ ...base, prompt, seed, width: px, height: px, batch: 1, mode: 'create', noSave: true, unload: true,
           loras: v.comfy ? [{ name: v.comfy, strength, trigger: m.trigger }] : [] }, t => { if (!comparing) { cancelImage(); return; }   // Stop pressed before ComfyUI had the picture
             status.textContent = `Rendering ${i}/${versions.length} (${v.label}): ${t}`; });
         cell.outerHTML = cellHtml(v.label, res.images[0].url); made++;

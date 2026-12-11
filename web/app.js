@@ -1698,11 +1698,13 @@ async function chatImage(c, prompt) {
 const BUILTIN = '__builtin__';   // checkpoint workflow (SDXL / Illustrious)
 const QWEN = '__qwen21__';       // Qwen Image 2.1 (unet + Qwen3-VL text encoder + VAE)
 const PONY = '__pony__', NOOB = '__noobai__';   // SDXL-type checkpoints with their own prompt tags
+const SD15 = '__sd15__';   // SD 1.5 checkpoints: smaller pictures
 // Model types, shared by the Images and LoRA tabs. arch: models whose LoRAs can load into each other.
 const MODEL_TYPES = {
   sdxl: { label: 'Illustrious / SDXL', short: 'SDXL', arch: 'sdxl' },
   pony: { label: 'Pony Diffusion', short: 'Pony', arch: 'sdxl' },
   noobai: { label: 'NoobAI', short: 'NoobAI', arch: 'sdxl' },
+  sd15: { label: 'SD 1.5', short: 'SD 1.5', arch: 'sd15' },
   qwen21: { label: 'Qwen Image 2.1', short: 'Qwen', arch: 'qwen' },
 };
 const ARCH_LABEL = { sdxl: 'SDXL-type models', sd15: 'SD 1.5', sd3: 'SD 3', flux: 'FLUX.1', chroma: 'Chroma', zimage: 'Z-Image', lumina2: 'Lumina 2', qwen: 'Qwen Image' };
@@ -1719,7 +1721,20 @@ const RECIPES = {
     d: { steps: 28, cfg: 5, sampler: 'euler', scheduler: 'normal' },
     pos: 'masterpiece, best quality, newest, absurdres, highres', neg: 'worst quality, low quality, old, early', has: /\bmasterpiece\b/i, hasNeg: /\bworst quality\b/i,
     note: 'Adds NoobAI\u2019s quality tags (masterpiece, best quality, newest) to the start of your prompt. Standard and v-prediction files both work: see Fine-tune.' },
+  [SD15]: { label: 'Checkpoint: SD 1.5', family: 'sd15', kind: 'ckpt', tag: 'sd15', guess: /sd[-_ ]?v?1[-_.]?5|sd15/i, small: true,
+    d: { steps: 25, cfg: 7, sampler: 'dpmpp_2m', scheduler: 'karras' },
+    note: 'SD 1.5 models draw best at 512 to 768 pixels, so Lumi picks a small size. SDXL LoRAs don\u2019t work with them.' },
 };
+// SD 1.5 draws at about half the size of the others: switching between them moves the size along when it no longer fits.
+function fitSizeToRecipe(wf) {
+  const r = RECIPES[wf]; if (!r) return;
+  const [w, h] = $('#sizePreset').value === 'custom' ? [+$('#width').value, +$('#height').value] : $('#sizePreset').value.split('x').map(Number);
+  const area = (w || 1024) * (h || 1024);
+  if (r.small && area > 768 * 768) $('#sizePreset').value = '512x512';
+  else if (!r.small && area < 640 * 640) $('#sizePreset').value = '1024x1024';
+  else return;
+  $$('.custom-size').forEach(e => e.hidden = true);
+}
 const WF_DEFAULTS = Object.fromEntries(Object.entries(RECIPES).map(([id, r]) => [id, r.d]));
 const isBuiltinWf = id => id in RECIPES;
 const isCkptWf = id => RECIPES[id]?.kind === 'ckpt';
@@ -1850,6 +1865,7 @@ $('#wfSelect').onchange = e => {
   }
   $('#wfSelect').dataset.prev = $('#wfSelect').value;
   restoreRecipeCkpt();
+  fitSizeToRecipe($('#wfSelect').value);
   const d = WF_DEFAULTS[$('#wfSelect').value];
   if (d) {   // switching model family -> load that family's recommended sampler settings
     $('#steps').value = d.steps; $('#cfg').value = d.cfg;

@@ -36,7 +36,8 @@ the folder you chose when installing ComfyUI Desktop (`Documents\ComfyUI` unless
 
 Drop each file into the right place:
 
-- **SDXL, Illustrious, Pony or NoobAI models** go in `models\checkpoints`. Each one is a single `.safetensors` file.
+- **SDXL, Illustrious, Pony, NoobAI or SD 1.5 models** go in `models\checkpoints`. Each one is a single
+  `.safetensors` file.
   Pony and NoobAI have their own recipes on the Images tab, which add each model's quality tags to your prompt. NoobAI
   comes in a standard and a v-prediction version: Lumi reads which one from the file, or you can set it under
   Fine-tune.
@@ -147,7 +148,7 @@ Type `/` to see built-in commands like `/review` and `/explain`.
 
 Train an image model on a character, style, object, outfit, hairstyle, pose, expression, body part, place, camera look or lighting look in five steps:
 
-1. Choose what to teach and pick a model type (Illustrious / SDXL, Pony, NoobAI or Qwen Image).
+1. Choose what to teach and pick a model type (Illustrious / SDXL, Pony, NoobAI, SD 1.5 or Qwen Image).
 2. Add 15 to 40 training pictures.
 3. Review the captions. A chat model writes them for you, and you can edit any of them.
 4. Pick **Light**, **Balanced**, or **Strong** (Lumi estimates how long it will take).
@@ -157,7 +158,7 @@ The trainers aren't bundled with Lumi. Install the one you need once:
 
 - **SDXL:** Download [OneTrainer](https://github.com/Nerogar/OneTrainer) into `tools\OneTrainer` inside the Lumi folder
   and run its `install.bat`. Train once in OneTrainer itself with an SDXL model so Lumi has baseline settings to work
-  from. Pony and NoobAI use the same install and start from OneTrainer's own SDXL LoRA preset instead.
+  from. Pony, NoobAI and SD 1.5 use the same install and start from OneTrainer's own LoRA presets instead.
 - **Qwen Image:** Download [ai-toolkit](https://github.com/ostris/ai-toolkit) into `tools\ai-toolkit` inside the Lumi
   folder and follow its Windows install steps.
 
