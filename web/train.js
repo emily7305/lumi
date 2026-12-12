@@ -1005,25 +1005,26 @@ function hasCaption(i, m = proj.meta) {
     .replace(m.trigger ? m.trigger.toLowerCase() : '', '').replace(m.classword ? m.classword.toLowerCase() : '', '');
   return /[\p{L}\p{N}]{2,}/u.test(rest);
 }
-// Caption format depends on the model: Qwen Image reads natural language (its text encoder is a Qwen VL
-// language model), while Illustrious/SDXL was trained on comma-separated tags. FLUX.1, Chroma, SD 3.5 and
-// Z-Image read prompts with language models (T5, Qwen3), so they get plain sentences.
+// Caption format follows how each model reads prompts. SDXL-based models (Illustrious, Pony, NoobAI) and SD 1.5
+// were trained on comma-separated tags. FLUX.1, Chroma, SD 3.5, Z-Image and Lumina 2 read prompts with language
+// models (T5, Qwen3, Gemma), so their captions are plain sentences. Qwen Image keeps the tag captions it has
+// always had. Lumina 2 can't be trained yet; its entry is there for when it can.
+const CAP_TAGS = { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160, prose: false };
+const CAP_SENTENCES = { how: 'in one or two plain English sentences, max 60 words', tokens: 240, prose: true };
 const CAP_FORMAT = {
-  qwen21: { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160 },
-  flux1: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
-  chroma: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
-  sd35: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
-  zimage: { how: 'as one or two plain sentences, max 50 words', tokens: 200 },
-  sdxl: { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160 },
+  sdxl: CAP_TAGS, pony: CAP_TAGS, noobai: CAP_TAGS, sd15: CAP_TAGS, qwen21: CAP_TAGS,
+  flux1: CAP_SENTENCES, chroma: CAP_SENTENCES, sd35: CAP_SENTENCES, zimage: CAP_SENTENCES, lumina2: CAP_SENTENCES,
 };
+const capFormat = fam => CAP_FORMAT[fam] || CAP_TAGS;
 function renderStep3() {
   const m = proj.meta;
   const K = kindOf(m);
   $('#trCapHelp').innerHTML = K.help ? K.help(m)
     : `Captions start with <b>${esc(capPrefix(m))}</b> and describe everything else in each picture, but not ${esc(K.learns)}, so that gets attached to the trigger word.`;
-  $('#trCapHelp').innerHTML += TRAIN_TYPES[m.family]?.prose
-    ? ` <br>For ${esc(MODEL_TYPES[m.family].label)}, captions are written as <b>plain sentences</b>.`
-    : ' <br>For SDXL / Illustrious, captions are written as short <b>comma-separated tags</b>.';
+  const typeLabel = esc(MODEL_TYPES[m.family]?.label || MODEL_TYPES.sdxl.label);
+  $('#trCapHelp').innerHTML += capFormat(m.family).prose
+    ? ` <br>For ${typeLabel}, captions are written as one or two <b>plain sentences</b>.`
+    : ` <br>For ${typeLabel}, captions are written as short <b>comma-separated tags</b>.`;
   const sel = $('#trCapModel'), want = LS.get('capModel', '');
   sel.innerHTML = models.map(modelOption).join('');
   sel.value = pickVisionModel(want);
@@ -1053,7 +1054,7 @@ async function autoCaption(all) {
   if (all && !await askConfirm('Captions you wrote or edited yourself are replaced too.', { title: `Rewrite all ${todo.length} captions?`, ok: 'Rewrite all' })) return;
   const model = $('#trCapModel').value;
   const m = proj.meta, name = proj.name;   // the project this run belongs to, even if you open another one
-  const fmt = CAP_FORMAT[m.family] || CAP_FORMAT.sdxl;
+  const fmt = capFormat(m.family);
   const sys = kindOf(m).cap(m.trigger, partOf(m)?.noun || m.classword || '', fmt, partOf(m));
   capping = true; markStarted('caption');
   const btn = all ? $('#trRecap') : $('#trAutoCap'); const label = btn.textContent; setLabel(btn, 'Stop');
