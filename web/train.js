@@ -1006,14 +1006,14 @@ function hasCaption(i, m = proj.meta) {
   return /[\p{L}\p{N}]{2,}/u.test(rest);
 }
 // Caption format follows how each model reads prompts. SDXL-based models (Illustrious, Pony, NoobAI) and SD 1.5
-// were trained on comma-separated tags. FLUX.1, Chroma, SD 3.5, Z-Image and Lumina 2 read prompts with language
-// models (T5, Qwen3, Gemma), so their captions are plain sentences. Qwen Image keeps the tag captions it has
-// always had. Lumina 2 can't be trained yet; its entry is there for when it can.
+// were trained on comma-separated tags. Qwen Image, FLUX.1, Chroma, SD 3.5, Z-Image and Lumina 2 read prompts
+// with language models (Qwen VL, T5, Qwen3, Gemma), so their captions are plain sentences. Lumina 2 can't be
+// trained yet; its entry is there for when it can.
 const CAP_TAGS = { how: 'as comma-separated phrases or tags, max 40 words', tokens: 160, prose: false };
 const CAP_SENTENCES = { how: 'in one or two plain English sentences, max 60 words', tokens: 240, prose: true };
 const CAP_FORMAT = {
-  sdxl: CAP_TAGS, pony: CAP_TAGS, noobai: CAP_TAGS, sd15: CAP_TAGS, qwen21: CAP_TAGS,
-  flux1: CAP_SENTENCES, chroma: CAP_SENTENCES, sd35: CAP_SENTENCES, zimage: CAP_SENTENCES, lumina2: CAP_SENTENCES,
+  sdxl: CAP_TAGS, pony: CAP_TAGS, noobai: CAP_TAGS, sd15: CAP_TAGS,
+  qwen21: CAP_SENTENCES, flux1: CAP_SENTENCES, chroma: CAP_SENTENCES, sd35: CAP_SENTENCES, zimage: CAP_SENTENCES, lumina2: CAP_SENTENCES,
 };
 const capFormat = fam => CAP_FORMAT[fam] || CAP_TAGS;
 function renderStep3() {
