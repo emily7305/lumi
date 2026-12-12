@@ -138,10 +138,11 @@ const TEACH = {
     teach: 'a character',
     tip: 'Character: different <b>angles, outfits, expressions and backgrounds</b>. Mostly the subject, not crowds.',
     focus: 'the subject shown clearly and consistently — face, features and defining details',
-    help: m => `Captions start with <b>${esc(m.trigger)}, ${esc(m.classword)}</b> and describe everything that <i>changes</i> between pictures (pose, outfit, background), but not the ${esc(m.classword)}'s permanent look, so that gets attached to the trigger word.`,
+    help: m => `Captions start with <b>${esc(m.trigger)}, ${esc(m.classword)}</b> and describe everything that <i>changes</i> between pictures (pose, outfit, background, art style), but not the ${esc(m.classword)}'s permanent look, so that gets attached to the trigger word.`,
     cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific ${c}.
 Write ONE caption for the image ${f.how}. Start EXACTLY with "${t}, ${c}" and continue naturally from there.
 Describe: pose and action, clothing or accessories that could change, expression, camera framing (close-up, full body…), setting/background and lighting.
+Also name the picture's art style or medium in a few words (for example anime, watercolor, 3d render, photo, sketch, pixel art), so the trigger word doesn't learn the style.
 Do NOT describe the ${c}'s permanent identity (face shape, eye colour, fur or skin pattern, hair colour, body type) — the trigger word must learn those.
 ${CAP_END}`,
     test: m => { const c = (m.classword || '').trim(), [dg, sh] = [pick(RP.doing), pick(RP.shots)];
@@ -167,6 +168,7 @@ ${CAP_END}`,
     cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific ${c}.
 Write ONE caption ${f.how}. Start EXACTLY with "${t}, ${c}" and continue naturally from there.
 Describe the viewing angle, what surrounds it, background, lighting and framing — NOT the ${c}'s own design details (shape, colours, logos, materials); the trigger word must learn those.
+Also name the picture's art style or medium in a few words (for example anime, watercolor, 3d render, photo, sketch, pixel art), so the trigger word doesn't learn the style.
 ${CAP_END}`,
     test: m => { const c = (m.classword || '').trim(), pl = pick(RP.objPlaces);
       return [`${art(c || 'object')} ${pl[0]}`, `${c || 'object'}, ${pl[1]}, no humans`]; } },
