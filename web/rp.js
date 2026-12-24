@@ -1,7 +1,7 @@
 /* Lumi, Roleplay tab: characters, roleplay chats and their memory.
    Uses helpers from app.js: $, $$, esc, uid, api, LS, settings, models, modelOption, niceModel, renderMarkdown, splitThink,
    estimateTokens, fmtK, toast, toastError, askConfirm, askText, showMessage, ollamaOnce, freeComfyForChat, generateImages,
-   readImageForm, refFromAppImage, comfy, workflows, QWEN, BUILTIN, openLightbox, announce, flash, svcNote, svcDown, svcState,
+   readImageForm, refFromAppImage, comfy, workflows, QWEN, BUILTIN, MODEL_TYPES, sdxlCkpt, loraBase, loraNote, openLightbox, announce, flash, svcNote, svcDown, svcState,
    watchUserScroll, closeSidePanels, closeMenus, STUDIO_TOKEN, phoneWidth.
 
    How a character is played:
@@ -940,11 +940,11 @@ $('#rpMemBody').addEventListener('change', e => {
 function picModels() {
   const out = [];
   if ([...$('#qUnet').options].some(o => o.value)) out.push([QWEN, 'Qwen Image 2.1']);
-  if (comfy.ckpts.length && $('#ckpt').value) out.push([BUILTIN, `Checkpoint: ${$('#ckpt').value.replace(/\.(safetensors|ckpt)$/i, '')}`]);
+  if (sdxlCkpt()) out.push([BUILTIN, `Checkpoint: ${sdxlCkpt().replace(/\.(safetensors|ckpt)$/i, '')}`]);
   for (const w of workflows) out.push([w.id, `Custom: ${w.name}`]);
   return out;
 }
-const animeCkpt = () => /illustrious|pony|anime|noob|wai/i.test($('#ckpt').value || '');
+const animeCkpt = () => /illustrious|pony|anime|noob|wai/i.test(sdxlCkpt());
 function defaultPicModel(p) {
   const list = picModels().map(x => x[0]);
   if (p.look?.style === 'anime' && list.includes(BUILTIN) && animeCkpt()) return BUILTIN;
@@ -1178,9 +1178,10 @@ function loraRowsHtml(set) {
   const fam = loraFamily(set);
   return loraSets[set].map((l, i) => {
     const m = loraMeta(l.name), short = esc(l.name.split(/[\\/]/).pop().replace(/\.safetensors$/, ''));
+    const note = loraNote(loraBase(l.name), fam);
     const gone = allLoras.length && !allLoras.includes(l.name);
     const warn = gone ? '<small data-asset="A031">Problem: ComfyUI no longer has this LoRA. Remove it, or put the file back.</small>'
-      : m && fam && m.family !== fam ? `<small data-asset="A031">Problem: this LoRA was trained for ${m.family === 'qwen21' ? 'Qwen Image' : 'SDXL/Illustrious'} and won't work with this model</small>` : '';
+      : note ? `<small data-asset="A031">${esc(note)}</small>` : '';
     return `<div class="lora-row" title="${esc(l.name)}${m?.trigger ? ' · trigger: ' + esc(m.trigger) : ''}">
       <span class="ellipsis text-2">${short}${m?.trigger ? ` <span class="muted">(${esc(m.trigger)})</span>` : ''}</span>
       <input type="range" min="0" max="1.5" step="0.05" value="${Math.min(1.5, Math.max(0, l.strength))}" data-rlr="${i}" aria-label="Strength of ${short}">
@@ -1191,7 +1192,7 @@ function loraRowsHtml(set) {
 function loraAddHtml(set) {
   if (!allLoras.length) return `<option value="">${svcState.comfy === 'online' ? 'No LoRAs yet: make one in the LoRA tab' : 'LoRAs show up once ComfyUI is running'}</option>`;
   return '<option value="">Add a LoRA…</option>' + allLoras.filter(n => !loraSets[set].some(l => l.name === n))
-    .map(n => { const m = loraMeta(n); return `<option value="${esc(n)}">${esc(n.replace(/\.safetensors$/, ''))}${m ? ` · ${m.family === 'qwen21' ? 'Qwen' : 'SDXL'}` : ''}</option>`; }).join('');
+    .map(n => { const m = loraMeta(n); return `<option value="${esc(n)}">${esc(n.replace(/\.safetensors$/, ''))}${m ? ` · ${MODEL_TYPES[m.family]?.short || 'SDXL'}` : ''}</option>`; }).join('');
 }
 function refreshLoras(box) {
   for (const b of box ? [box] : $$('.rp-loras')) {
@@ -1388,6 +1389,7 @@ async function makePicture(p) {
     const req = { ...base, mode: 'create', wf: st0.wf || QWEN, prompt, negative: base.negative || DEFAULT_NEG, width: w, height: h,
       batch: 1, loras: st0.loras, seed: -1, noSave: true, overrideSize: true };
     if (req.wf === QWEN || req.wf === BUILTIN) { const d = { [QWEN]: [25, 1, 'euler', 'simple'], [BUILTIN]: [30, 6, 'dpmpp_2m', 'karras'] }[req.wf]; [req.steps, req.cfg, req.sampler, req.scheduler] = d; }
+    if (req.wf === BUILTIN) req.ckpt = sdxlCkpt();
     const res = await generateImages(req, t => { status.textContent = t; });
     status.textContent = 'Keeping it with the character…';
     const q = new URLSearchParams(res.images[0].url.split('?')[1]);

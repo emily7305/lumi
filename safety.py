@@ -565,7 +565,7 @@ def comfy_check(prompt_body):
         for k, v in (node.get("inputs") or {}).items():
             if not isinstance(v, str):
                 continue
-            if k in _FILE_KEYS or k.endswith("_name") or re.search(r"lora", k, re.I):
+            if k in _FILE_KEYS or re.search(r"_name\d*$", k) or re.search(r"lora", k, re.I):   # clip_name1..3: dual and triple text encoder loaders
                 if adult_file(v):
                     return prompt_body, ("model", "sexual")
                 continue

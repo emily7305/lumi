@@ -5,7 +5,8 @@ Datasets live in training/datasets/<name>/ (images + same-name .txt captions + d
 A job writes a config for the chosen engine and runs it as a hidden background process:
 
   - "onetrainer": SDXL / Illustrious / Juggernaut via the user's existing OneTrainer install
-                  (template = their own proven config).
+                  (template = their own proven config). Other model types start from OneTrainer's
+                  own preset for that model (see FAMILIES).
   - "aitoolkit":  Qwen Image 2.1 via ostris/ai-toolkit (tools/ai-toolkit), reusing the local
                   Qwen model files through hard links (no re-download).
 
@@ -74,6 +75,15 @@ def find_model(services_cfg, folder, filename):
     return None
 
 
+def _find_unet(services_cfg, name):
+    """A ComfyUI image model file (models/diffusion_models, or the older models/unet), or None."""
+    parts = re.split(r"[\\/]+", name or "")
+    if not name or os.path.isabs(name) or ".." in parts:
+        return None
+    rel = os.path.join(*parts)
+    return find_model(services_cfg, "diffusion_models", rel) or find_model(services_cfg, "unet", rel)
+
+
 def loras_dir(services_cfg):
     d = os.path.join(model_base_paths(services_cfg)[0], "loras")
     os.makedirs(d, exist_ok=True)
@@ -90,6 +100,222 @@ def onetrainer_dir(data):
     return None
 
 
+# Model types Lumi can train. "preset" is the OneTrainer preset file a type starts from; plain SDXL
+# keeps using the newest config saved in OneTrainer, as before.
+FAMILIES = {
+    "sdxl": {"engine": "onetrainer", "label": "Illustrious / SDXL"},
+    "pony": {"engine": "onetrainer", "label": "Pony Diffusion", "preset": "#sdxl 1.0 LoRA.json"},
+    "noobai": {"engine": "onetrainer", "label": "NoobAI", "preset": "#sdxl 1.0 LoRA.json", "prediction": True},
+    "sd15": {"engine": "onetrainer", "label": "SD 1.5", "preset": "#sd 1.5 LoRA.json", "resolution": 512},
+    # Image-model-only types: the image model is the ComfyUI diffusion_models file; the text encoders and VAE
+    # come from "repo" on Hugging Face (OneTrainer downloads them once). "unet" is what the file must look like.
+    "flux1": {"engine": "onetrainer", "label": "FLUX.1 dev", "preset": "#flux LoRA.json", "resolution": 768,
+              "repo": "black-forest-labs/FLUX.1-dev", "unet": "flux-dev", "big": True},
+    "chroma": {"engine": "onetrainer", "label": "Chroma", "preset": "#chroma LoRA 16GB.json", "resolution": 512,
+               "repo": "lodestones/Chroma1-HD", "unet": "chroma", "big": True},
+    "zimage": {"engine": "onetrainer", "label": "Z-Image", "preset": "#z-image LoRA 16GB.json", "resolution": 512,
+               "repo": "Tongyi-MAI/Z-Image", "unet": "zimage", "big": True},
+    # SD 3.5 Medium: OneTrainer's SD 3 preset, set to the 3.5 model type. OneTrainer can only read a checkpoint that
+    # has all three text encoders inside, and the plain file has none, so then it trains on the official model.
+    "sd35": {"engine": "onetrainer", "label": "SD 3.5 Medium", "preset": "#sd 3 LoRA.json", "resolution": 1024,
+             "model_type": "STABLE_DIFFUSION_35", "ckpt": "sd35-medium", "big": True,
+             "whole_repo": "stabilityai/stable-diffusion-3.5-medium"},   # used when the file has no text encoders
+    "qwen21": {"engine": "aitoolkit", "label": "Qwen Image 2.1"},
+}
+ENGINE_NAMES = {"onetrainer": "The SDXL trainer (OneTrainer)", "aitoolkit": "The Qwen Image trainer (ai-toolkit)"}
+
+
+def engine_for(family):
+    return FAMILIES.get(family, {}).get("engine")
+
+
+def onetrainer_preset(ot, filename):
+    """Path of one of OneTrainer's built-in presets, or None."""
+    if not ot or not filename:
+        return None
+    hits = sorted(glob.glob(os.path.join(glob.escape(ot), "training_presets", "**", glob.escape(filename)), recursive=True))
+    return hits[0] if hits else None
+
+
+def family_status(data):
+    """{family: {"ready": bool, "why": str}} for the LoRA tab's model cards."""
+    eng = engines(data)
+    out = {}
+    for fam, f in FAMILIES.items():
+        e = eng[f["engine"]]
+        if not e["ready"]:
+            out[fam] = {"ready": False, "why": "Trainer not installed"}
+        elif f.get("preset") and not onetrainer_preset(e["path"], f["preset"]):
+            out[fam] = {"ready": False, "why": "OneTrainer preset missing"}
+        else:
+            out[fam] = {"ready": True, "why": ""}
+    return out
+
+
+# ---- reading model files
+_HEADERS = {}   # (path, mtime, size) -> safetensors header
+
+
+def safetensors_header(path):
+    """The JSON header of a .safetensors file (tensor names and __metadata__), or None."""
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+        if key not in _HEADERS:
+            with open(path, "rb") as f:
+                n = int.from_bytes(f.read(8), "little")
+                if not 2 <= n <= 200 * 1024 * 1024:
+                    return None
+                _HEADERS[key] = json.loads(f.read(n))
+        return _HEADERS[key]
+    except (OSError, ValueError):
+        return None
+
+
+def checkpoint_prediction(path):
+    """"v" when a checkpoint marks itself as v-prediction (the v_pred key ComfyUI also reads), "eps" when it
+    is a .safetensors file without it, None when the file can't be read."""
+    h = safetensors_header(path) if path and path.lower().endswith(".safetensors") else None
+    if h is None:
+        return None
+    return "v" if "v_pred" in h else "eps"
+
+
+# Clear metadata only: what a LoRA file says it was made for. Anything else counts as unknown.
+_ARCH_SPEC = [("stable-diffusion-xl", "sdxl"), ("stable-diffusion-v1", "sd15"), ("stable-diffusion-v3", "sd3"),
+              ("stable-diffusion-3", "sd3"), ("flux-1", "flux"), ("flux.1", "flux"), ("chroma", "chroma"), ("z-image", "zimage"),
+              ("lumina-2", "lumina2"), ("qwen-image", "qwen")]
+_ARCH_SS = {"sdxl_base_v1-0": "sdxl", "sdxl_base_v0-9": "sdxl", "sd_v1": "sd15", "flux1": "flux", "sd3": "sd3"}
+
+
+def lora_arch(path):
+    h = safetensors_header(path) or {}
+    meta = h.get("__metadata__") or {}
+    spec = str(meta.get("modelspec.architecture", "")).lower()
+    for prefix, arch in _ARCH_SPEC:
+        if spec.startswith(prefix):
+            return arch
+    return _ARCH_SS.get(str(meta.get("ss_base_model_version", "")).lower())
+
+
+def unet_kind(path):
+    """What a single-file image model is, from its tensor names: "flux-dev", "flux-schnell", "chroma",
+    "scaled-fp8" (ComfyUI's scaled files, which the trainer can't read), "other", or None when unreadable."""
+    h = safetensors_header(path) if path and path.lower().endswith(".safetensors") else None
+    if h is None:
+        return None
+    keys = [k for k in h if k != "__metadata__"]
+    if any(k.endswith("scale_weight") or k == "scaled_fp8" for k in keys):
+        return "scaled-fp8"
+    if any("distilled_guidance_layer." in k for k in keys):
+        return "chroma"
+    if any("double_blocks." in k for k in keys):
+        return "flux-dev" if any("guidance_in." in k for k in keys) else "flux-schnell"
+    if any(k.endswith("layers.0.adaLN_modulation.0.weight") for k in keys):   # Z-Image; Turbo only differs by name
+        return "zimage-turbo" if re.search(r"turbo", os.path.basename(path), re.I) else "zimage"
+    return "other"
+
+
+_UNET_LABEL = {"flux-dev": "FLUX.1 dev", "flux-schnell": "FLUX.1 schnell", "chroma": "Chroma", "zimage": "Z-Image",
+               "zimage-turbo": "Z-Image Turbo"}
+_UNET_PROBLEM = {
+    ("flux-dev", "flux-schnell"): "This is FLUX.1 schnell, which can't be trained. Pick the FLUX.1 dev file: "
+                                  "LoRAs made on dev also work with schnell.",
+    ("flux-dev", "chroma"): "This is a Chroma file. Pick a FLUX.1 dev file, or train a Chroma LoRA instead.",
+    ("chroma", "flux-dev"): "This is a FLUX.1 file. Pick a Chroma file, or train a FLUX.1 LoRA instead.",
+    ("chroma", "flux-schnell"): "This is a FLUX.1 file. Pick a Chroma file, or train a FLUX.1 LoRA instead.",
+    ("zimage", "zimage-turbo"): "This looks like Z-Image Turbo, which can't be trained directly. Pick the Z-Image file "
+                                "(the base model). LoRAs made on it also load into Turbo, though they may look different.",
+}
+
+
+def _sd_mixup(family, path):
+    """SD 1.5 and SDXL-type checkpoints name their text encoders differently: say so when the wrong kind is picked."""
+    keys = [k for k in (safetensors_header(path) or {}) if k != "__metadata__"] if path.lower().endswith(".safetensors") else []
+    sdxl, sd1 = any(k.startswith("conditioner.embedders.") for k in keys), any(k.startswith("cond_stage_model.") for k in keys)
+    if family == "sd15" and sdxl:
+        return "This is an SDXL-type checkpoint. Pick an SD 1.5 file, or train for SDXL, Pony or NoobAI instead."
+    if family in ("sdxl", "pony", "noobai") and (sd1 or any("joint_blocks." in k for k in keys)):
+        return f"This checkpoint isn't an SDXL-type model. Pick a file made for {FAMILIES[family]['label']}."
+    return ""
+
+
+def checkpoint_problem(family, path):
+    """Why the trainer can't use this checkpoint for this type, or "" when it can (or Lumi can't tell)."""
+    if not path:
+        return ""
+    if FAMILIES.get(family, {}).get("ckpt") != "sd35-medium":
+        return _sd_mixup(family, path)
+    h = safetensors_header(path) if path.lower().endswith(".safetensors") else None
+    if h is None:
+        return ""
+    keys = [k for k in h if k != "__metadata__"]
+    if any(k.endswith("scale_weight") or k.endswith("scaled_fp8") for k in keys):
+        return ("This SD 3.5 file has reduced-size parts the trainer can't read (often its built-in text readers). "
+                "Use sd3.5_medium.safetensors, the plain file, in ComfyUI's models/checkpoints folder.")
+    def shape(suffix):
+        v = next((h[k] for k in keys if k.endswith(suffix)), None)
+        return v.get("shape") if isinstance(v, dict) else None
+    width, pos = shape("x_embedder.proj.weight"), shape("pos_embed")
+    if not width or not pos or len(pos) < 2:
+        return "" if any("joint_blocks." in k for k in keys) else "This isn't an SD 3.5 Medium file. Pick one in step 1."
+    if width[0] != 1536:
+        return "This is SD 3.5 Large, which needs more graphics memory to train than 16 GB. Pick SD 3.5 Medium."
+    if pos[1] != 147456:
+        return "This is the older SD 3 Medium. Pick an SD 3.5 Medium file."
+    return ""
+
+
+def checkpoint_has_text_encoders(path):
+    """True when a checkpoint carries its own text encoders, False when it doesn't, None when unreadable."""
+    h = safetensors_header(path) if path and path.lower().endswith(".safetensors") else None
+    if h is None:
+        return None
+    return any(k.startswith(("text_encoders.", "conditioner.", "cond_stage_model.")) for k in h)
+
+
+def _sd3_complete(path):
+    """True when an SD 3.5 checkpoint has all three of its text encoders inside (OneTrainer needs them there)."""
+    h = safetensors_header(path) or {}
+    return all(any(k.startswith(f"text_encoders.{te}.") for k in h) for te in ("clip_l", "clip_g", "t5xxl"))
+
+
+def unet_problem(family, path):
+    """Why the trainer can't use this image model file for this type, or "" when it can."""
+    want = FAMILIES.get(family, {}).get("unet")
+    if not want:
+        return ""
+    if not path:
+        return "The image model file wasn't found. Check again for files in step 1."
+    kind = unet_kind(path)
+    if kind == "scaled-fp8":
+        return (f"This file is a ComfyUI “scaled fp8” file, which the trainer can't read. Put the full-size "
+                f"{FAMILIES[family]['label']} file in ComfyUI's models/diffusion_models folder and pick that one instead.")
+    if kind is None and not path.lower().endswith(".safetensors"):
+        return "The trainer can only read .safetensors image model files. Pick one in step 1."
+    if kind in (None, want, "other"):
+        return ""   # unreadable or unfamiliar layouts are left to the trainer
+    return _UNET_PROBLEM.get((want, kind)) or (f"This is a {_UNET_LABEL[kind]} file. Pick a {FAMILIES[family]['label']} "
+                                               f"file in step 1.")
+
+
+def model_info(services_cfg, folder, name, family=""):
+    """What Lumi can tell from a model file ComfyUI lists (names may include subfolders). For an image model
+    (folder "diffusion_models") and a LoRA type, says why the trainer can't use it, if it can't."""
+    parts = re.split(r"[\\/]+", name or "")
+    if folder == "diffusion_models" and family in FAMILIES and name and ".." not in parts and not os.path.isabs(name):
+        path = _find_unet(services_cfg, name)
+        return {"problem": unet_problem(family, path) if path else ""}
+    if folder not in ("checkpoints", "loras") or not name or os.path.isabs(name) or ".." in parts \
+            or not name.lower().endswith(".safetensors"):
+        raise TrainError("Unknown model file.")
+    path = find_model(services_cfg, folder, os.path.join(*parts))
+    if folder == "checkpoints":
+        return {"prediction": checkpoint_prediction(path), "text_encoders": checkpoint_has_text_encoders(path),
+                "problem": checkpoint_problem(family, path) if family in FAMILIES else ""}
+    return {"arch": lora_arch(path) if path else None}
+
+
 def engines(data):
     ot = onetrainer_dir(data)
     aitk_py = os.path.join(AITK_DIR, "venv", "Scripts", "python.exe")
@@ -100,6 +326,13 @@ def engines(data):
 
 
 # ---- datasets
+def dataset_exists(name):
+    try:
+        return os.path.isdir(_ds_path(name))
+    except TrainError:
+        return False
+
+
 def _ds_path(name):
     if not NAME_RX.match(name or ""):
         raise TrainError("Dataset names may use letters, numbers, - and _ (max 48).")
@@ -132,7 +365,7 @@ def save_dataset_meta(name, meta):
     cur = _ds_meta(name)
     cur.update({k: v for k, v in meta.items() if k in ("kind", "trigger", "classword", "family", "notes", "model",
                                                         "clip", "vae", "strength", "overrides", "step",
-                                                        "review", "focus", "keepMin", "keepMax", "refs")})
+                                                        "review", "focus", "keepMin", "keepMax", "refs", "part")})
     cur.setdefault("created", time.time())
     with open(os.path.join(d, "dataset.json"), "w", encoding="utf-8") as f:
         json.dump(cur, f, indent=1)
@@ -239,6 +472,15 @@ def _ds_file(name, file):
     if not os.path.isfile(p):
         raise TrainError("Image not found.")
     return p
+
+
+def get_caption(name, file):
+    p = _ds_file(name, file)
+    try:
+        with open(os.path.splitext(p)[0] + ".txt", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
 
 
 def set_caption(name, file, caption):
@@ -348,6 +590,31 @@ def restore_rejected(name, files=None):
     return restored
 
 
+def empty_set_aside():
+    """Images set aside by the AI review or by Clear all, and not brought back, go to the Recycle Bin. Called when Lumi
+    closes, and when it starts in case it didn't close properly. Returns how many images went."""
+    n = 0
+    try:
+        projects = os.listdir(DATASETS_DIR)
+    except OSError:
+        return 0
+    for name in projects:
+        for sub in (REJECT_DIR, CLEARED_DIR):
+            top = os.path.join(DATASETS_DIR, name, sub)
+            for folder, _dirs, files in os.walk(top, topdown=False):
+                for f in files:
+                    try:
+                        recycle.to_recycle_bin(os.path.join(folder, f))
+                        n += os.path.splitext(f)[1].lower() in IMAGE_EXTS
+                    except OSError as e:
+                        print(f"Couldn't recycle a set-aside image: {e}")   # tried again next time
+                try:
+                    os.rmdir(folder)
+                except OSError:
+                    pass   # something in it is still in use
+    return n
+
+
 def _runs_of(name):
     out = []
     if os.path.isdir(JOBS_DIR):
@@ -409,14 +676,19 @@ def _lora_path(services_cfg, file):
     return os.path.join(loras_dir(services_cfg), file)
 
 
+def renamed_lora_file(new_name):
+    """The file name rename_lora gives a LoRA, or '' when nothing usable is left."""
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", (new_name or "").strip()).strip("_.")[:72]
+    return "" if not safe else safe if safe.endswith(".safetensors") else safe + ".safetensors"
+
+
 def rename_lora(services_cfg, registry, file, new_name):
     """Rename a LoRA made in this app (the file ComfyUI loads, its record, and runs that kept it)."""
     if file not in registry:
         raise TrainError("Only LoRAs made in this app can be renamed here.")
-    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", (new_name or "").strip()).strip("_.")[:72]
-    if not safe:
+    new_file = renamed_lora_file(new_name)
+    if not new_file:
         raise TrainError("Enter a name (letters, numbers, - _ .).")
-    new_file = safe if safe.endswith(".safetensors") else safe + ".safetensors"
     src, dst = _lora_path(services_cfg, file), _lora_path(services_cfg, new_file)
     if new_file == file:
         return registry[file]
@@ -468,14 +740,22 @@ def image_path(name, file):
 STRENGTH = {"very_light": 0.5, "light": 0.7, "balanced": 1.0, "strong": 1.35, "very_strong": 1.7}
 
 
-def plan_settings(engine, n_images, strength="balanced", overrides=None):
-    """Beginner defaults (see LORA_TRAINING_PLAN.md), scaled by 'strength'."""
+def plan_settings(engine, n_images, strength="balanced", overrides=None, family=None):
+    """Beginner defaults, scaled by 'strength'."""
     k = STRENGTH.get(strength, 1.0)
     o = overrides or {}
     if engine == "onetrainer":     # the user's proven SDXL/Illustrious recipe
         s = {"epochs": max(4, round(10 * k)), "batch_size": 2 if n_images >= 12 else 1, "learning_rate": 1e-4,
              "rank": 32, "alpha": 16, "resolution": 1024,
              "precision": "bf16", "optimizer": "adamw", "flip": False, "random_crop": True}
+        if FAMILIES.get(family, {}).get("big"):   # FLUX.1, Chroma, Z-Image, SD 3.5: one picture at a time, more passes
+            s.update({"epochs": min(80, max(8, round(1000 * k / max(1, n_images)))), "batch_size": 1,
+                      "rank": 16, "alpha": 16})
+            s["save_every"] = max(1, round(s["epochs"] / 10))   # about ten versions to compare
+        if FAMILIES.get(family, {}).get("prediction"):
+            s["prediction"] = "auto"   # auto | eps | v (NoobAI comes in both kinds)
+        if FAMILIES.get(family, {}).get("resolution"):
+            s["resolution"] = FAMILIES[family]["resolution"]   # SD 1.5 learns at 512 px
     else:                          # Qwen Image 2.1 via ai-toolkit
         steps = int(min(2500, max(600, n_images * 40)) * k)
         steps = int(round(steps / 50.0) * 50)
@@ -491,11 +771,19 @@ def plan_settings(engine, n_images, strength="balanced", overrides=None):
 # ---- engine configs
 def _onetrainer_config(job, ds_dir, model_path, s):
     ot = job["engine_path"]
-    tmpl_files = sorted(glob.glob(os.path.join(ot, "workspace", "run", "config", "*.json")), key=os.path.getmtime)
-    if tmpl_files:
-        cfg = json.load(open(tmpl_files[-1], encoding="utf-8"))
+    preset_name = FAMILIES.get(job["family"], {}).get("preset")
+    if preset_name:   # OneTrainer's own preset for this model; Lumi's config file only holds what Lumi changes
+        job["preset_path"] = onetrainer_preset(ot, preset_name)
+        if not job["preset_path"]:
+            raise TrainError(f"OneTrainer's preset “{preset_name}” wasn't found in its training_presets folder. "
+                             "Update OneTrainer, then try again.")
+        cfg = {}
     else:
-        raise TrainError("The SDXL trainer has no saved settings for Lumi to start from. Open it (OneTrainer), train once with an SDXL model, then try again here.")
+        tmpl_files = sorted(glob.glob(os.path.join(ot, "workspace", "run", "config", "*.json")), key=os.path.getmtime)
+        if tmpl_files:
+            cfg = json.load(open(tmpl_files[-1], encoding="utf-8"))
+        else:
+            raise TrainError("The SDXL trainer has no saved settings for Lumi to start from. Open it (OneTrainer), train once with an SDXL model, then try again here.")
     wd = os.path.join(job["dir"], "workspace")
     cfg.update({
         "base_model_name": model_path,
@@ -507,7 +795,7 @@ def _onetrainer_config(job, ds_dir, model_path, s):
         "samples": [], "tensorboard": False, "continue_last_backup": False,
         "epochs": int(s["epochs"]), "batch_size": int(s["batch_size"]), "learning_rate": float(s["learning_rate"]),
         "lora_rank": int(s["rank"]), "lora_alpha": float(s["alpha"]), "resolution": str(s["resolution"]),
-        "save_every": 1, "save_every_unit": "EPOCH", "save_skip_first": 0,
+        "save_every": int(s.get("save_every", 1)), "save_every_unit": "EPOCH", "save_skip_first": 0,
         # One rolling backup (LoRA + optimizer state), refreshed after every pass and at the end, so a
         # finished or stopped run can be continued later. Older ones are pruned to keep disk use small.
         "backup_after": 1, "backup_after_unit": "EPOCH", "backup_before_save": True,
@@ -519,6 +807,17 @@ def _onetrainer_config(job, ds_dir, model_path, s):
     opt = {"adamw": "ADAMW", "adamw8bit": "ADAMW_8BIT", "adafactor": "ADAFACTOR", "prodigy": "PRODIGY"}.get(s.get("optimizer", "adamw"), "ADAMW")
     cfg.setdefault("optimizer", {})["optimizer"] = opt
     cfg["optimizer"]["fused"] = opt == "ADAMW"          # fused kernels only exist for plain AdamW
+    if FAMILIES.get(job["family"], {}).get("model_type"):
+        cfg["model_type"] = FAMILIES[job["family"]]["model_type"]
+    repo = FAMILIES.get(job["family"], {}).get("repo")
+    if repo:   # text encoders and VAE from Hugging Face, the image model from the ComfyUI file
+        cfg["base_model_name"] = repo
+        cfg["transformer"] = {"model_name": model_path}
+    whole = FAMILIES.get(job["family"], {}).get("whole_repo")
+    if whole and not _sd3_complete(model_path):
+        cfg["base_model_name"] = whole
+    if "prediction" in job:   # v-prediction checkpoints (some NoobAI) also use zero terminal SNR
+        cfg["force_v_prediction"] = cfg["rescale_noise_scheduler_to_zero_terminal_snr"] = job["prediction"] == "v"
     concept = dict(cfg["concepts"][0]) if cfg.get("concepts") else {}
     concept.update({"name": job["dataset"], "path": ds_dir.replace("\\", "/"), "enabled": True, "include_subdirectories": False})
     concept.setdefault("text", {})["prompt_source"] = "sample"   # caption = same-name .txt
@@ -534,9 +833,16 @@ def _onetrainer_config(job, ds_dir, model_path, s):
     path = os.path.join(job["dir"], "config.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=1)
-    py = os.path.join(ot, "venv", "Scripts", "python.exe")
     # -u / PYTHONUNBUFFERED: otherwise output sits in a buffer and the UI sees no progress
-    return [py, "-u", os.path.join("scripts", "train.py"), "--config-path", path], ot, {"PYTHONUNBUFFERED": "1"}
+    return _onetrainer_cmd(job, path), ot, {"PYTHONUNBUFFERED": "1"}
+
+
+def _onetrainer_cmd(job, cfg_path):
+    py = os.path.join(job["engine_path"], "venv", "Scripts", "python.exe")
+    cmd = [py, "-u", os.path.join("scripts", "train.py")]
+    if job.get("preset_path"):
+        cmd += ["--preset-path", job["preset_path"]]
+    return cmd + ["--config-path", cfg_path]
 
 
 def _link(src, dst):
@@ -650,8 +956,13 @@ def _save_job(job):
         json.dump({k: v for k, v in job.items() if not k.startswith("_")}, f, indent=1)
 
 
+def run_name(req):
+    """The name start_job gives a run (and, later, the LoRA kept from it when no name is typed)."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", req.get("name") or req.get("dataset") or "")[:48]
+
+
 def start_job(data, services_cfg, req):
-    """req: {dataset, family: 'sdxl'|'qwen21', model (ckpt file or unet), clip, vae, strength, overrides, name}"""
+    """req: {dataset, family (a FAMILIES key), model (ckpt file or unet), clip, vae, strength, overrides, name}"""
     global _job
     with _lock:
         if _job and _job.get("status") in ("starting", "running"):
@@ -662,29 +973,40 @@ def start_job(data, services_cfg, req):
         if len(imgs) < 3:
             raise TrainError("Add at least 3 images (15–40 recommended).")
         family = req.get("family")
-        engine = "onetrainer" if family == "sdxl" else "aitoolkit" if family == "qwen21" else None
+        engine = engine_for(family)
         if not engine:
-            raise TrainError("Lumi can only train SDXL and Qwen Image LoRAs. Pick one of those.")
+            raise TrainError("Lumi can't train LoRAs for that model type. Pick another one in step 1.")
         eng = engines(data)[engine]
         if not eng["ready"]:
-            raise TrainError(("The SDXL trainer" if engine == "onetrainer" else "The Qwen Image trainer") +
-                             " isn't installed. The README, under LoRA training, says how to add it. Then try again.")
+            raise TrainError(ENGINE_NAMES[engine] + " isn't installed. The README, under LoRA training, says how to add it. Then try again.")
         jid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
         job = {"id": jid, "dir": os.path.join(JOBS_DIR, jid), "dataset": ds, "family": family, "engine": engine,
-               "engine_path": eng["path"], "name": re.sub(r"[^A-Za-z0-9_-]+", "_", req.get("name") or ds)[:48],
+               "engine_path": eng["path"], "name": run_name(req),
                "trigger": _ds_meta(ds).get("trigger", ""), "images": len(imgs), "status": "starting",
                "created": time.time(), "progress": {}, "checkpoints": [], "error": None}
-        os.makedirs(job["dir"], exist_ok=True)
-        s = plan_settings(engine, len(imgs), req.get("strength", "balanced"), req.get("overrides"))
+        s = plan_settings(engine, len(imgs), req.get("strength", "balanced"), req.get("overrides"), family)
         job["settings"] = s
-        if engine == "onetrainer":
+        if engine == "onetrainer" and FAMILIES[family].get("unet"):
+            model_path = _find_unet(services_cfg, req.get("model", ""))
+            why = unet_problem(family, model_path)
+            if why:
+                raise TrainError(why)
+        elif engine == "onetrainer":
             model_path = find_model(services_cfg, "checkpoints", req.get("model", ""))
+            why = checkpoint_problem(family, model_path)
+            if why:
+                raise TrainError(why)
+        if engine == "onetrainer":
             if not model_path:
                 raise TrainError(f"Checkpoint not found: {req.get('model')}")
+            os.makedirs(job["dir"], exist_ok=True)   # only once the files check out, so a refused run leaves nothing behind
             job["base_model"] = req.get("model")
+            if "prediction" in s:   # Auto reads it from the checkpoint; unreadable files train as standard
+                job["prediction"] = s["prediction"] if s["prediction"] in ("eps", "v") else checkpoint_prediction(model_path) or "eps"
             cmd, cwd, env = _onetrainer_config(job, ds_dir, model_path, s)
             job["total"] = None   # known once the first epoch bar shows steps/epoch
         else:
+            os.makedirs(job["dir"], exist_ok=True)
             job["base_model"] = req.get("model")
             cmd, cwd, env = _aitk_config(job, ds_dir, services_cfg, s, {"unet": req.get("model"), "clip": req.get("clip"), "vae": req.get("vae")})
             job["total"] = s["steps"]
@@ -767,8 +1089,7 @@ def _continue_onetrainer(job, extra_epochs, services_cfg):
     job.update(status="starting", error=None, ended=None,
                progress={"phase": f"Resuming after pass {done_epochs}…", "epoch": done_epochs, "epochs": new_total})
     job.pop("kept", None)
-    py = os.path.join(job["engine_path"], "venv", "Scripts", "python.exe")
-    cmd = [py, "-u", os.path.join("scripts", "train.py"), "--config-path", cfg_path]
+    cmd = _onetrainer_cmd(job, cfg_path)
     return _spawn(job, cmd, job["engine_path"], {"PYTHONUNBUFFERED": "1"}, services_cfg, append_log=True)
 
 
@@ -973,6 +1294,9 @@ def _diagnose(tail, code):
     low = text.lower()
     if "out of memory" in low or "cuda oom" in low or "outofmemory" in low:
         return "The graphics card ran out of memory. Try Light strength, fewer or smaller pictures, or close other apps that use the graphics card (Lumi frees Ollama and ComfyUI by itself)."
+    if "gatedrepo" in low or "gated repo" in low or "401 client error" in low or "403 client error" in low:
+        return ("Hugging Face didn't let the trainer download this model's extra files. Accept the licence on the model's "
+                "Hugging Face page, put your token in the Hugging Face Token box on OneTrainer's model tab, then try again.")
     if "no kernel image" in low or "sm_120" in low:
         return "The trainer doesn't support this graphics card yet. Install its newest version (see the README, LoRA training), then try again."
     if "torchvision::nms does not exist" in low or "could not import module 't5encodermodel'" in low:
@@ -998,7 +1322,7 @@ def stop_job():
 def public(job):
     if not job:
         return None
-    out = {k: v for k, v in job.items() if not k.startswith("_") and k not in ("engine_path",)}
+    out = {k: v for k, v in job.items() if not k.startswith("_") and k not in ("engine_path", "preset_path")}
     out["checkpoints"] = [{"label": c["label"], "order": c["order"], "comfy": c.get("comfy")} for c in job.get("checkpoints", [])]
     out["can_continue"] = can_continue(job)
     return out
@@ -1111,12 +1435,17 @@ def stage_checkpoints(jid, services_cfg):
     return public(job)
 
 
+def kept_lora_name(name, run_name):
+    """The file name (without .safetensors) that keep_checkpoint uses; a blank name means the run's own."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", name or run_name).strip("_")[:60] or "my_lora"
+
+
 def keep_checkpoint(jid, label, name, services_cfg, registry):
     job = load_job(jid)
     c = next((c for c in job["checkpoints"] if c["label"] == label), None)
     if not c:
         raise TrainError("Checkpoint not found.")
-    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", name or job["name"]).strip("_")[:60] or "my_lora"
+    safe = kept_lora_name(name, job["name"])
     d = loras_dir(services_cfg)
     dst, n = os.path.join(d, safe + ".safetensors"), 1
     while os.path.exists(dst):
@@ -1132,5 +1461,7 @@ def keep_checkpoint(jid, label, name, services_cfg, registry):
     _save_job(job)
     entry = {"file": os.path.basename(dst), "trigger": job.get("trigger", ""), "family": job["family"],
              "base_model": job.get("base_model"), "dataset": job["dataset"], "checkpoint": label, "created": time.time()}
+    if job.get("prediction"):
+        entry["prediction"] = job["prediction"]
     registry[entry["file"]] = entry
     return entry

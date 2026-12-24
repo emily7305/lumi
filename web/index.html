@@ -365,6 +365,21 @@
               <select id="qVae" class="input"></select>
             </details>
           </div>
+          <div id="unetOpts" hidden>
+            <label for="uUnet">Image model <span class="muted">(diffusion model)</span></label>
+            <div class="pick-row"><select id="uUnet" class="input"></select>
+              <button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for image model files" aria-label="Check again for image model files">Check again</button></div>
+            <details class="sub-fold" id="unetFiles">
+              <summary>Helper files <span id="unetFilesSummary" class="muted"></span></summary>
+              <label for="uClip1" id="uClip1Label">Text reader</label>
+              <select id="uClip1" class="input"></select>
+              <div id="uClip2Box"><label for="uClip2" id="uClip2Label">Text reader 2</label>
+                <select id="uClip2" class="input"></select></div>
+              <label for="uVae">Colour decoder <span class="muted">(VAE)</span></label>
+              <select id="uVae" class="input"></select>
+            </details>
+          </div>
+          <p class="field-hint" id="recipeNote" hidden></p>
           <div id="loraBox">
             <label>LoRAs <span class="muted">(little add-ons that teach a character or a style)</span></label>
             <div id="loraRows"></div>
@@ -386,11 +401,13 @@
                     <option value="832x1216">Portrait · 832 × 1216</option>
                     <option value="896x1152">Portrait, softer · 896 × 1152</option>
                     <option value="768x1344">Tall · 768 × 1344</option>
+                    <option value="512x768">Small portrait · 512 × 768</option>
                   </optgroup>
                   <optgroup label="Landscape">
                     <option value="1216x832">Landscape · 1216 × 832</option>
                     <option value="1152x896">Landscape, softer · 1152 × 896</option>
                     <option value="1344x768">Wide · 1344 × 768</option>
+                    <option value="768x512">Small landscape · 768 × 512</option>
                   </optgroup>
                   <optgroup label="Big (Qwen Image only)" id="sizeQwen">
                     <option value="1536x1536">Big square · 1536 × 1536</option>
@@ -417,7 +434,10 @@
             </div>
             <div class="grid2">
             <div><label for="seed">Seed <span class="muted">(−1 = random)</span></label><input id="seed" class="input" type="number" value="-1"></div>
+            <div id="predBox" hidden><label for="predMode">Noise type <span class="muted">(prediction)</span></label>
+              <select id="predMode" class="input" aria-describedby="predHint"><option value="auto">Auto</option><option value="eps">Standard</option><option value="v">V-prediction</option></select></div>
             </div>
+            <p class="field-hint flush" id="predHint" hidden></p>
             <p class="field-hint flush">The defaults are good. The same seed and settings give the same picture again.</p>
             <div class="checkline"><label><input id="overrideSize" type="checkbox" checked> Use this size in the workflow</label></div>
           <label class="checkline" ><input id="unloadBeforeImg" type="checkbox" aria-describedby="swapHint" checked> Auto-swap GPU between chat and images</label>
@@ -572,8 +592,8 @@
         <div class="side-bar"><button id="trSideToggle" class="btn ghost side-toggle" type="button" aria-controls="trSide" aria-expanded="false" title="Show your LoRA projects, saved LoRAs and engines">Projects</button></div>
         <div id="trEmpty" class="c-empty">
           <h2><span class="lamp" aria-hidden="true"></span>Teach a model something new</h2>
-          <div>A LoRA is a small add-on file that teaches an image model a <b>character</b>, an <b>object</b> or a <b>style</b>
-            from 15–40 example pictures. Lumi walks you through it step by step.</div>
+          <div>A LoRA is a small add-on file that teaches an image model something new, like a <b>character</b>, an <b>object</b>,
+            a <b>style</b>, an <b>outfit</b> or a <b>pose</b>, from 15–40 example pictures. Lumi walks you through it step by step.</div>
           <div class="c-cta"><button class="btn primary big" id="trStart">Start a new LoRA</button></div>
         </div>
 
@@ -589,23 +609,18 @@
           <!-- step 1 -->
           <div class="tr-step" data-step="1">
             <h3>What are you teaching?</h3>
-            <div class="cards" id="trKind">
-              <button data-k="character"><b>A character</b><small>A person, pet or creature, shown in new scenes</small></button>
-              <button data-k="style"><b>A style</b><small>Make anything look like these pictures</small></button>
-              <button data-k="object"><b>An object</b><small>A product, item or vehicle</small></button>
-            </div>
+            <div class="cards kinds" id="trKind"></div>   <!-- drawn from TEACH in train.js -->
+            <div id="trPartBox" class="mt-2 w-narrow" hidden><label for="trPart">Which part?</label><select id="trPart" class="input"></select></div>
             <div class="mt-2 grid2">
               <div><label for="trName">Project name</label><input id="trName" class="input" placeholder="e.g. mochi_cat"></div>
               <div><label for="trTrigger">Trigger word <span class="muted">(you type it in prompts to switch the LoRA on)</span></label>
                 <div class="row gap"><input id="trTrigger" class="grow input" placeholder="e.g. softwatercolor"><button id="trSuggest" class="btn tiny" type="button" title="Suggest a trigger word from the project name">Suggest</button></div></div>
-              <div id="trClassBox"><label for="trClass">What is it, in one or two words? <span class="muted">(e.g. "cat", "woman", "red mug")</span></label><input id="trClass" class="input" placeholder="e.g. cat"></div>
+              <div id="trClassBox"><label for="trClass">What is it, in one or two words? <span class="muted" id="trClassHint">(e.g. "cat", "woman", "red mug")</span></label><input id="trClass" class="input" placeholder="e.g. cat"></div>
             </div>
             <h3 class="mt-5">Which image model?</h3>
-            <div class="cards" id="trFamily">
-              <button data-f="sdxl"><b>Illustrious / SDXL</b><small>Best for anime &amp; illustration. Fast: ~5–15 min.</small><i class="eng" data-eng="onetrainer"></i></button>
-              <button data-f="qwen21"><b>Qwen Image 2.1</b><small>Photoreal, text, complex scenes. Slower: ~1–3 h. Weaker at anime styles.</small><i class="eng" data-eng="aitoolkit"></i></button>
-            </div>
-            <div id="trModelBox" class="w-narrow"><label for="trModel">Base checkpoint</label><div class="pick-row"><select id="trModel" class="input"></select><button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for checkpoints" aria-label="Check again for checkpoints">Check again</button></div></div>
+            <div class="cards" id="trFamily"></div>   <!-- drawn from TRAIN_TYPES in train.js -->
+            <div id="trModelBox" class="w-narrow"><label for="trModel" id="trModelLabel">Base checkpoint</label><div class="pick-row"><select id="trModel" class="input"></select><button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for model files" aria-label="Check again for model files">Check again</button></div>
+              <p class="field-hint" id="trModelHint" hidden></p></div>
             <div class="tr-nav"><button id="trCancel" class="btn ghost" type="button" hidden title="Leave this new project without saving it">Cancel</button><span></span><button class="btn primary" data-next>Next: add images</button></div>
           </div>
 

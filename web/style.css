@@ -672,6 +672,10 @@ details.thinking .think-body { white-space: pre-wrap; margin-top: var(--sp-2); m
 .cards.five { grid-template-columns: repeat(6, minmax(0, 1fr)); }   /* 3 on top, 2 wider below */
 .cards.five > * { grid-column: span 2; }
 .cards.five > :nth-child(n+4) { grid-column: span 3; }
+/* LoRA step 1, what the LoRA learns: 3 columns, 2 at 1100px and narrower, 1 at 700px and narrower */
+.cards.kinds { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .cards.kinds { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .cards.kinds { grid-template-columns: minmax(0, 1fr); } }
 .cards button { position: relative; text-align: left; background: var(--c-surface-1); border: 1px solid var(--c-line); border-radius: var(--r-3); padding: var(--sp-4); cursor: pointer; color: var(--c-text); display: flex; flex-direction: column; gap: var(--sp-1);
   transition: border-color var(--t-color), background var(--t-color); }
 .cards button small { color: var(--c-text-muted); font-size: var(--fs-1); line-height: var(--lh-meta); }
@@ -726,7 +730,7 @@ details.thinking .think-body { white-space: pre-wrap; margin-top: var(--sp-2); m
 .tr-cmp .cell .cb { display: flex; justify-content: space-between; align-items: center; padding: var(--sp-2) var(--sp-2); font-size: var(--fs-2);
   min-height: calc(var(--hit-min) + 2 * var(--sp-2)); }   /* same height with or without Keep this one */
 .tr-cmp .cell.best .btn[data-keep] { border-color: var(--c-ai); }   /* matches the AI pick edge; the one primary stays Render comparison */
-.tr-cmp .tr-kept { grid-column: 1 / -1; margin: 0; background: var(--c-surface-1); border: 1px solid var(--c-done); color: var(--c-text); border-radius: var(--r-3); }
+.tr-cmp .tr-kept { grid-column: 1 / -1; margin: 0; padding: var(--sp-3) var(--sp-4); background: var(--c-surface-1); border: 1px solid var(--c-done); color: var(--c-text); border-radius: var(--r-3); }
 .tr-cmp .cell .ai { padding: 0 var(--sp-2) var(--sp-2); font-size: var(--fs-1); color: var(--c-text-muted); line-height: var(--lh-meta); min-height: 5lh; }   /* room for a usual note, reserved when the check starts */
 .tr-cmp .cell .ai b { color: var(--c-text); }
 .tr-cmp .cell.best { border-color: var(--c-ai); }   /* the AI pick: lavender edge, no gold, no glow */
@@ -738,13 +742,14 @@ details.thinking .think-body { white-space: pre-wrap; margin-top: var(--sp-2); m
 .tr-runs td { padding: var(--sp-2) var(--sp-2); border-bottom: 1px solid var(--c-line); vertical-align: middle; }
 .tr-runs tr.shown td { background: var(--c-you-soft); }
 .tr-runs td.act { white-space: nowrap; text-align: right; }
-.tr-runs .btn.tiny { margin-left: var(--sp-1); }
+.tr-runs .btn.tiny { margin-left: var(--sp-1); vertical-align: middle; }
 .lora-row { display: grid; grid-template-columns: 1fr 76px 72px auto; gap: var(--sp-2); align-items: center; margin-top: var(--sp-2); }
 .lora-row .lora-num { padding: var(--sp-1) var(--sp-2); font-size: var(--fs-1); text-align: right; }
 .lora-row .num > input { padding-right: var(--sp-6); }   /* room for the step buttons (beats the tighter padding above) */
 .lora-row input[type=range] { width: 100%; }
 #loraRows:empty + #loraAddRow { margin-top: 0; }   /* no LoRAs yet: the box sits under its label like any other */
 .lora-row small { grid-column: 1 / -1; color: var(--c-wait); font-size: var(--fs-1); margin-top: calc(-1 * var(--sp-0)); }
+.lora-mix { display: block; margin-top: var(--sp-2); color: var(--c-wait); font-size: var(--fs-1); }
 
 #reloadBanner { position: fixed; top: var(--sp-3); left: 50%; transform: translateX(-50%); z-index: 100; background: var(--c-surface-1); color: var(--c-text);
   border: 1px solid var(--c-wait); border-radius: var(--r-3); padding: var(--sp-2) var(--sp-4); display: flex; gap: var(--sp-3); align-items: center; box-shadow: var(--shadow-float); }
@@ -1038,6 +1043,8 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 .tr-cmp .cell .ai .ai-reason { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .lb-ai { padding-bottom: var(--sp-3); margin-bottom: var(--sp-3); border-bottom: 1px solid var(--c-line); }
 .lb-ai:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+.lb-ai > .k { margin-top: var(--sp-4); color: var(--c-text); font-weight: 700; }   /* Comment, Issues: headings, set apart from the note above */
+.lb-ai > .txt { max-height: none; }   /* the whole comment shows; the panel scrolls instead */
 .lb-ai .vd-word.keep { color: var(--c-done); } .lb-ai .vd-word.maybe { color: var(--c-wait); } .lb-ai .vd-word.reject { color: var(--c-danger); }
 
 /* ---------- touch screens and phone widths: nothing waits for a hover, every target is at least 44px ---------- */

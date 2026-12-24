@@ -243,6 +243,19 @@ def generation_info(data):
     info = {"found": True, "loras": [], "models": {}}
     links = lambda v: isinstance(v, list)
     blank_canvas = False   # an empty latent means a new picture, even when reference images guide it
+    # Text nodes that feed a sampler's positive input, also through nodes in between (FLUX.1 guidance, Kontext)
+    pos_nodes = set()
+
+    def upstream(link):
+        if links(link) and link and isinstance(link[0], str) and link[0] not in pos_nodes and isinstance(g.get(link[0]), dict):
+            pos_nodes.add(link[0])
+            for k, v in (g[link[0]].get("inputs") or {}).items():
+                if k != "negative":   # ControlNet nodes carry both prompts
+                    upstream(v)
+    for m in g.values():
+        if isinstance(m, dict) and isinstance(m.get("inputs"), dict):
+            upstream(m["inputs"].get("positive"))
+    kontext_refs = 0
     for nid, n in g.items():
         ct, ins = n.get("class_type", ""), n.get("inputs", {})
         if ct in ("KSampler", "KSamplerAdvanced"):
@@ -258,8 +271,7 @@ def generation_info(data):
                 info["edit_refs"] = len(refs)
         elif ct == "CLIPTextEncode" and isinstance(ins.get("text"), str):
             # the positive one feeds a sampler's "positive" input
-            is_pos = any(links(m.get("inputs", {}).get("positive")) and m["inputs"]["positive"][0] == nid for m in g.values())
-            info["prompt" if is_pos else "negative"] = ins["text"]
+            info["prompt" if nid in pos_nodes else "negative"] = ins["text"]
         elif ct in ("EmptyLatentImage", "EmptySD3LatentImage") and not links(ins.get("width")):
             info["width"], info["height"], info["batch"] = ins.get("width"), ins.get("height"), ins.get("batch_size")
             blank_canvas = True
@@ -267,6 +279,16 @@ def generation_info(data):
             info["models"]["image model"] = ins.get("unet_name")
         elif ct == "CLIPLoader":
             info["models"]["text encoder"] = ins.get("clip_name")
+            if ins.get("type") == "chroma":
+                info["recipe"] = "chroma"
+            elif ins.get("type") == "lumina2":   # Z-Image's text encoder
+                info["recipe"] = "zimage"
+        elif ct == "DualCLIPLoader":
+            info["models"]["text encoder"], info["models"]["text encoder 2"] = ins.get("clip_name1"), ins.get("clip_name2")
+            if ins.get("type") == "flux":
+                info.setdefault("recipe", "flux")
+        elif ct == "ReferenceLatent":
+            kontext_refs += 1
         elif ct == "VAELoader":
             info["models"]["vae"] = ins.get("vae_name")
         elif ct == "CheckpointLoaderSimple":
@@ -275,6 +297,19 @@ def generation_info(data):
         import struct
         if data[12:16] == b"IHDR":
             info["width"], info["height"] = struct.unpack(">II", data[16:24])
+    if info.get("recipe") == "flux":   # Lumi's FLUX.1 dev recipe sets the guidance; schnell has none
+        info["recipe"] = "kontext" if kontext_refs else "flux_dev" if any(
+            isinstance(n, dict) and n.get("class_type") == "FluxGuidance" for n in g.values()) else "flux_schnell"
+    types = {n.get("class_type") for n in g.values() if isinstance(n, dict)}
+    if info.get("recipe") == "zimage" and ("ConditioningZeroOut" in types
+                                           or re.search(r"turbo", info["models"].get("image model") or "", re.I)):
+        info["recipe"] = "zimage_turbo"
+    if "checkpoint" in info["models"] and "ModelSamplingAuraFlow" in types:
+        info["recipe"] = "lumina2"
+    elif "checkpoint" in info["models"] and ("TripleCLIPLoader" in types or "EmptySD3LatentImage" in types):
+        info["recipe"] = "sd35"
+    if kontext_refs:
+        info["edit_refs"] = kontext_refs
     if info.get("edit_refs") and blank_canvas:
         info["refs"] = info.pop("edit_refs")
     info["mode"] = "edit" if info.get("edit_refs") else "create"
@@ -411,6 +446,64 @@ UPSTREAMS = {
 # deliberately dropped so ComfyUI's origin check sees a plain local request.
 FORWARD_REQ_HEADERS = ("Content-Type", "Accept")
 FORWARD_RESP_HEADERS = ("Content-Type", "Content-Disposition", "Cache-Control")
+
+
+_TEXT_REFUSED = {
+    "caption": "Lumi can't save this caption: it doesn't fit Lumi's content rules. The old caption was kept.",
+    "trigger": "Lumi can't use this trigger word: it doesn't fit Lumi's content rules. Pick another word.",
+    "classword": "Lumi can't use this word: it doesn't fit Lumi's content rules. Pick another word.",
+}
+
+
+def _training_text_problem(old, new, keys):
+    """Word check for new or changed LoRA training text. Returns a message to show, or None."""
+    for k in keys:
+        v = new.get(k)
+        if not isinstance(v, str) or v.strip() == str(old.get(k) or "").strip():
+            continue
+        if safety.picture_hit(v):
+            return _TEXT_REFUSED[k]
+    return None
+
+
+NAME_REFUSED = "Lumi can't use that name, because the Images tab would refuse to load it. Pick a different name."
+
+
+def _add_negative_to_shared_encoders(prompt_body):
+    """Some text encoders (Qwen Image) take the prompt and the negative prompt in one node. Add the safety
+    negative to their negative text, after the request has passed comfy_check."""
+    for node in (prompt_body.get("prompt") or {}).values():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        if not isinstance(inputs, dict):
+            continue
+        for k, v in list(inputs.items()):
+            if isinstance(v, str) and k.lower().startswith("negative") and re.search(r"prompt|text", k, re.I) \
+                    and safety.NEGATIVE not in v:
+                inputs[k] = (v + ", " if v.strip() else "") + safety.NEGATIVE
+
+
+def _input_pictures_problem(prompt_body):
+    """Pictures a workflow loads by name (edit and reference pictures) are checked again here, whether or not
+    they came in through Lumi's upload. Returns a PICTURE_MESSAGES key, or None."""
+    for node in (prompt_body.get("prompt") or {}).values():
+        if not isinstance(node, dict) or "LoadImage" not in str(node.get("class_type") or ""):
+            continue
+        for k, v in (node.get("inputs") or {}).items():
+            if k != "image" or not isinstance(v, str) or not v.strip():
+                continue
+            m = re.match(r"^(.*?)(?:\s*\[(input|output|temp)\])?$", v.strip())
+            path, kind = m.group(1), m.group(2) or "input"
+            sub, _, name = path.replace("\\", "/").rpartition("/")
+            url = f"{COMFY_URL}/view?" + urllib.parse.urlencode({"filename": name, "subfolder": sub, "type": kind})
+            try:
+                with urllib.request.urlopen(url, timeout=120) as r:
+                    raw = r.read()
+            except (urllib.error.URLError, OSError, ValueError):
+                return "unchecked"
+            ok, why = safety.picture_check(raw)
+            if not ok:
+                return why
+    return None
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -648,8 +741,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def _train_get(self, sub):
         try:
             if sub == "info":
-                return self._json(200, {"engines": trainer.engines(DATA), "job": trainer.current(),
-                                        "loras_dir": trainer.loras_dir(DATA["services"])})
+                return self._json(200, {"engines": trainer.engines(DATA), "families": trainer.family_status(DATA),
+                                        "job": trainer.current(), "loras_dir": trainer.loras_dir(DATA["services"])})
+            if sub == "model_info":
+                q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                return self._json(200, trainer.model_info(DATA["services"], q.get("folder", [""])[0], q.get("name", [""])[0],
+                                                                  q.get("family", [""])[0]))
             if sub == "datasets":
                 return self._json(200, {"datasets": trainer.list_datasets()})
             if sub.startswith("dataset/"):
@@ -794,15 +891,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         a = body.get("action")
         try:
             if a == "dataset_meta":
-                return self._json(200, trainer.save_dataset_meta(body["name"], body.get("meta", {})))
+                meta = body.get("meta", {})
+                if not trainer.dataset_exists(body["name"]) and safety.adult_file(body["name"]):
+                    return self._json(400, {"error": NAME_REFUSED})
+                problem = _training_text_problem(trainer._ds_meta(body["name"]), meta, ("trigger", "classword"))
+                if problem:
+                    return self._json(400, {"error": problem})
+                return self._json(200, trainer.save_dataset_meta(body["name"], meta))
             if a == "dataset_delete":
                 return self._json(200, {"freed": trainer.delete_dataset(body["name"], bool(body.get("with_runs")), DATA["services"])})
             if a == "dataset_rename":
+                if safety.adult_file(body["new"]):
+                    return self._json(400, {"error": NAME_REFUSED})
                 with _lock:
                     name = trainer.rename_dataset(body["name"], body["new"], DATA["loras"])
                     save_data(DATA)
                 return self._json(200, {"name": name})
             if a == "lora_rename":
+                if safety.adult_file(trainer.renamed_lora_file(body["new"])):
+                    return self._json(400, {"error": NAME_REFUSED})
                 with _lock:
                     e = trainer.rename_lora(DATA["services"], DATA["loras"], body["file"], body["new"])
                     _removed["loras"].add(body["file"])      # so the merge-on-save doesn't bring the old name back
@@ -816,14 +923,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     save_data(DATA)
                 return self._json(200, {"freed": freed})
             if a == "add_image":
+                if not trainer.dataset_exists(body["name"]) and safety.adult_file(body["name"]):
+                    return self._json(400, {"error": NAME_REFUSED})
                 d = str(body["data"])
                 ok, why = safety.picture_check(base64.b64decode(d.split(",", 1)[1] if d.startswith("data:") else d))
                 if not ok:
                     return self._json(400, {"error": safety.PICTURE_MESSAGES[why]})
                 return self._json(200, {"file": trainer.add_image(body["name"], body.get("filename"), body["data"])})
             if a == "caption":
+                problem = _training_text_problem({"caption": trainer.get_caption(body["name"], body["file"])},
+                                                 {"caption": body.get("caption", "")}, ("caption",))
+                if problem:
+                    return self._json(400, {"error": problem})
                 trainer.set_caption(body["name"], body["file"], body.get("caption", "")); return self._json(200, {"ok": True})
             if a == "replace_image":
+                d = str(body["data"])
+                ok, why = safety.picture_check(base64.b64decode(d.split(",", 1)[1] if "," in d[:100] else d))
+                if not ok:
+                    return self._json(400, {"error": safety.PICTURE_MESSAGES[why]})
                 return self._json(200, {"real": trainer.replace_image(body["name"], body["file"], body["data"])})
             if a == "reject_images":
                 return self._json(200, {"moved": trainer.reject_images(body["name"], body.get("files") or [])})
@@ -836,9 +953,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if a == "undo_clear":
                 return self._json(200, {"restored": trainer.undo_clear(body["name"])})
             if a == "plan":
-                eng = "onetrainer" if body.get("family") == "sdxl" else "aitoolkit"
-                return self._json(200, trainer.plan_settings(eng, int(body.get("images", 20)), body.get("strength", "balanced")))
+                fam = body.get("family")
+                eng = trainer.engine_for(fam)
+                if not eng:
+                    raise trainer.TrainError("Lumi can't train LoRAs for that model type.")
+                return self._json(200, trainer.plan_settings(eng, int(body.get("images", 20)), body.get("strength", "balanced"), family=fam))
             if a == "start":
+                if safety.adult_file(trainer.run_name(body)):
+                    return self._json(400, {"error": NAME_REFUSED})
                 free_gpu()
                 return self._json(200, trainer.start_job(DATA, DATA["services"], body))
             if a == "stop":
@@ -855,11 +977,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if a == "stage":
                 return self._json(200, trainer.stage_checkpoints(body["id"], DATA["services"]))
             if a == "keep":
+                if safety.adult_file(trainer.kept_lora_name(body.get("name"), trainer.load_job(body["id"])["name"]) + ".safetensors"):
+                    return self._json(400, {"error": NAME_REFUSED})
                 with _lock:
                     entry = trainer.keep_checkpoint(body["id"], body["label"], body.get("name"), DATA["services"], DATA["loras"])
                     save_data(DATA)
                 return self._json(200, entry)
             if a == "lora_meta":
+                problem = _training_text_problem(DATA["loras"].get(body["file"]) or {}, body, ("trigger",))
+                if problem:
+                    return self._json(400, {"error": problem})
                 with _lock:
                     e = DATA["loras"].setdefault(body["file"], {"file": body["file"]})
                     e.update({k: body[k] for k in ("trigger", "family") if k in body})
@@ -1067,6 +1194,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 kind, cat = problem
                 msg = safety.PICTURE_MESSAGES["unchecked"] if cat == "unchecked" else safety.PICTURE_MESSAGES[kind]
                 return self._json(400, {"error": msg})
+            why = _input_pictures_problem(pb)
+            if why:
+                return self._json(400, {"error": safety.PICTURE_MESSAGES[why]})
+            _add_negative_to_shared_encoders(pb)
             body = json.dumps(pb).encode()
         if method == "POST" and route == "/comfy/upload/image":
             raw = self._multipart_image(body)
@@ -1428,6 +1559,7 @@ def main():
     print("Press Ctrl+C to stop.")
     save_data(DATA)  # persist the detected service settings so they can be edited
     threading.Thread(target=tidy_thumbs, daemon=True).start()
+    trainer.empty_set_aside()   # left over if Lumi didn't close properly last time
     if os.environ.get("NO_AUTOSTART"):
         services.state["ollama"].update(state="off", detail="autostart disabled (NO_AUTOSTART)")
         services.state["comfy"].update(state="off", detail="autostart disabled (NO_AUTOSTART)")
@@ -1446,6 +1578,7 @@ def main():
         print("\nStopped.")
     finally:
         services.stop_started()
+        trainer.empty_set_aside()
 
 
 if __name__ == "__main__":

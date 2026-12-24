@@ -762,6 +762,7 @@ async function loadComfyInfo() {
     const unets = u.UNETLoader?.input?.required?.unet_name?.[0] || [];
     const clips = cl.CLIPLoader?.input?.required?.clip_name?.[0] || [];
     const vaes = v.VAELoader?.input?.required?.vae_name?.[0] || [];
+    Object.assign(comfy, { unets, clips, vaes });
     const img = LS.get('imgSettings', {});
     const pick = (list, saved, re) => (saved && list.includes(saved)) ? saved : (list.find(x => re.test(x)) || list[0]);
     fill($('#ckpt'), comfy.ckpts, img.ckpt);
@@ -770,6 +771,8 @@ async function loadComfyInfo() {
     fill($('#qUnet'), unets, pick(unets, img.qUnet, /qwen_image_2\.1(?!.*turbo)/i));
     fill($('#qClip'), clips, pick(clips, img.qClip, /qwen3vl(?!.*heretic)/i) || pick(clips, null, /qwen3vl/i));
     fill($('#qVae'), vaes, pick(vaes, img.qVae, /qwen_image_2\.1/i));
+    fill($('#uUnet'), unets, img.uUnet); fill($('#uClip1'), clips, img.uClip1); fill($('#uClip2'), clips, img.uClip2); fill($('#uVae'), vaes, img.uVae);
+    restoreRecipeFiles();
     updateQwenFilesSummary();
     // Without any Qwen Image 2.1 file, start on the checkpoint recipe, which works with any SDXL-style model.
     if (!img.wf && !unets.some(x => /qwen[\s_-]*image[\s_-]*2[._]?1/i.test(x)) && comfy.ckpts.length && $('#wfSelect').value === QWEN) {
@@ -1697,16 +1700,103 @@ async function chatImage(c, prompt) {
 // ==== Images
 const BUILTIN = '__builtin__';   // checkpoint workflow (SDXL / Illustrious)
 const QWEN = '__qwen21__';       // Qwen Image 2.1 (unet + Qwen3-VL text encoder + VAE)
-const WF_DEFAULTS = {
-  [QWEN]: { steps: 25, cfg: 1, sampler: 'euler', scheduler: 'simple' },
-  [BUILTIN]: { steps: 30, cfg: 6, sampler: 'dpmpp_2m', scheduler: 'karras' },
+const PONY = '__pony__', NOOB = '__noobai__';   // SDXL-type checkpoints with their own prompt tags
+const SD15 = '__sd15__';   // SD 1.5 checkpoints: smaller pictures
+// Image-model-file recipes (ComfyUI's diffusion_models folder), each with its own text encoders and VAE
+const FLUX_DEV = '__flux1dev__', FLUX_SCHNELL = '__flux1schnell__', KONTEXT = '__kontext__', CHROMA = '__chroma__';
+const ZIMAGE = '__zimage__', ZTURBO = '__zimageturbo__';
+const SD35 = '__sd35__', LUMINA = '__lumina2__';   // checkpoints with their own graph pieces
+// Model types, shared by the Images and LoRA tabs. arch: models whose LoRAs can load into each other.
+const MODEL_TYPES = {
+  sdxl: { label: 'Illustrious / SDXL', short: 'SDXL', arch: 'sdxl' },
+  pony: { label: 'Pony Diffusion', short: 'Pony', arch: 'sdxl' },
+  noobai: { label: 'NoobAI', short: 'NoobAI', arch: 'sdxl' },
+  sd15: { label: 'SD 1.5', short: 'SD 1.5', arch: 'sd15' },
+  flux1: { label: 'FLUX.1', short: 'FLUX.1', arch: 'flux' },
+  kontext: { label: 'FLUX.1 Kontext', short: 'Kontext', arch: 'flux' },
+  chroma: { label: 'Chroma', short: 'Chroma', arch: 'flux' },   // built on FLUX.1: its LoRAs load into each other
+  sd35: { label: 'SD 3.5 Medium', short: 'SD 3.5', arch: 'sd3' },
+  zimage: { label: 'Z-Image', short: 'Z-Image', arch: 'zimage' },
+  lumina2: { label: 'Lumina 2', short: 'Lumina 2', arch: 'lumina2' },
+  qwen21: { label: 'Qwen Image 2.1', short: 'Qwen', arch: 'qwen' },
 };
-const isBuiltinWf = id => id === BUILTIN || id === QWEN;
+const ARCH_LABEL = { sdxl: 'SDXL-type models', sd15: 'SD 1.5', sd3: 'SD 3', flux: 'FLUX.1', zimage: 'Z-Image', lumina2: 'Lumina 2', qwen: 'Qwen Image' };
+function fluxFiles() {   // FLUX.1 reads prompts with two text encoders, CLIP-L and T5-XXL
+  return { clip1: { label: 'Text reader 1', hint: 'CLIP-L', guess: /clip_l/i }, clip2: { label: 'Text reader 2', hint: 'T5-XXL', guess: /t5xxl/i },
+    vae: { guess: /(^|[\\/])ae\.safetensors$|flux.*vae/i } };
+}
+function zimageFiles() {   // Z-Image reads prompts with Qwen3 4B
+  return { clip1: { label: 'Text reader', hint: 'Qwen3 4B', guess: /qwen_?3_?4b/i }, vae: { guess: /(^|[\\/])ae\.safetensors$|flux.*vae/i } };
+}
+// Lumina 2 checkpoints expect an instruction before the prompt; Neta Lumina was trained with its own.
+function luminaLead(ckpt) {
+  return { pos: /neta/i.test(ckpt || '') ? 'You are an assistant designed to generate high quality anime images based on textual prompts. <Prompt Start> '
+      : 'You are an assistant designed to generate superior images with the superior degree of image-text alignment based on textual prompts or user prompts. <Prompt Start> ',
+    neg: 'You are an assistant designed to generate low-quality images based on textual prompts <Prompt Start> ' };
+}
+// The built-in recipes, in menu order. kind: 'ckpt' uses the Art model list, 'qwen' the Qwen file lists,
+// 'unet' the Image model lists (files: which helper files it needs, with the names Lumi looks for first).
+// pos / neg: the model's own quality tags, added at the start of the prompts unless 'has' finds them there.
+const RECIPES = {
+  [QWEN]: { label: 'Qwen Image 2.1', family: 'qwen21', kind: 'qwen', tag: 'qwen', edit: true, refs: true, d: { steps: 25, cfg: 1, sampler: 'euler', scheduler: 'simple' } },
+  [BUILTIN]: { label: 'Checkpoint: SDXL / Illustrious', family: 'sdxl', kind: 'ckpt', tag: 'sdxl', d: { steps: 30, cfg: 6, sampler: 'dpmpp_2m', scheduler: 'karras' } },
+  [PONY]: { label: 'Checkpoint: Pony Diffusion', family: 'pony', kind: 'ckpt', tag: 'pony', guess: /pony/i, anime: true,
+    d: { steps: 25, cfg: 7, sampler: 'euler_ancestral', scheduler: 'normal' },
+    pos: 'score_9, score_8_up, score_7_up, rating_safe', neg: 'score_6, score_5, score_4', has: /\bscore_9\b/i, hasNeg: /\bscore_[456]\b/i,
+    note: 'Adds Pony\u2019s quality tags (score_9, score_8_up, score_7_up) and rating_safe to the start of your prompt.' },
+  [NOOB]: { label: 'Checkpoint: NoobAI', family: 'noobai', kind: 'ckpt', tag: 'noobai', guess: /noob/i, anime: true, pred: true,
+    d: { steps: 28, cfg: 5, sampler: 'euler', scheduler: 'normal' },
+    pos: 'masterpiece, best quality, newest, absurdres, highres', neg: 'worst quality, low quality, old, early', has: /\bmasterpiece\b/i, hasNeg: /\bworst quality\b/i,
+    note: 'Adds NoobAI\u2019s quality tags (masterpiece, best quality, newest) to the start of your prompt. Standard and v-prediction files both work: see Fine-tune.' },
+  [SD15]: { label: 'Checkpoint: SD 1.5', family: 'sd15', kind: 'ckpt', tag: 'sd15', guess: /sd[-_ ]?v?1[-_.]?5|sd15/i, small: true,
+    d: { steps: 25, cfg: 7, sampler: 'dpmpp_2m', scheduler: 'karras' },
+    note: 'SD 1.5 models draw best at 512 to 768 pixels, so Lumi picks a small size. SDXL LoRAs don\u2019t work with them.' },
+  [SD35]: { label: 'Checkpoint: SD 3.5 Medium', family: 'sd35', kind: 'ckpt', tag: 'sd35', guess: /sd[-_ ]?3[._]?5|sd35/i, best: /medium/i, latent: 'sd3', te3: true,
+    d: { steps: 28, cfg: 4.5, sampler: 'euler', scheduler: 'sgm_uniform' },
+    note: 'SD 3.5 Medium reads plain sentences. A file without its own text readers uses clip_g, clip_l and t5xxl from ComfyUI\u2019s text_encoders folder.' },
+  [LUMINA]: { label: 'Checkpoint: Lumina 2 / Neta Lumina', family: 'lumina2', kind: 'ckpt', tag: 'lumina2', guess: /lumina|neta/i, latent: 'sd3', shift: 4,
+    d: { steps: 30, cfg: 4, sampler: 'res_multistep', scheduler: 'simple' }, lead: luminaLead,
+    note: 'Lumina 2 needs a short instruction before the prompt. Lumi adds it for you: the Neta one for Neta files, the standard one for others.' },
+  [FLUX_DEV]: { label: 'FLUX.1 dev', family: 'flux1', kind: 'unet', tag: 'flux', guess: /flux.?1.?dev(?!.*kontext)/i, guidance: 3.5, noNeg: true,
+    d: { steps: 20, cfg: 1, sampler: 'euler', scheduler: 'simple' }, files: fluxFiles(),
+    note: 'FLUX.1 ignores the negative prompt unless Prompt strength is above 1. Describe what you want in plain sentences.' },
+  [FLUX_SCHNELL]: { label: 'FLUX.1 schnell', family: 'flux1', kind: 'unet', tag: 'flux', guess: /schnell/i, noNeg: true,
+    d: { steps: 4, cfg: 1, sampler: 'euler', scheduler: 'simple' }, files: fluxFiles(),
+    note: 'FLUX.1 schnell makes a picture in about 4 steps and ignores the negative prompt unless Prompt strength is above 1. FLUX.1 dev LoRAs work with it.' },
+  [KONTEXT]: { label: 'FLUX.1 Kontext', family: 'kontext', kind: 'unet', tag: 'kontext', guess: /kontext/i, guidance: 2.5, noNeg: true, edit: true, refs: true,
+    d: { steps: 20, cfg: 1, sampler: 'euler', scheduler: 'simple' }, files: fluxFiles(),
+    note: 'Kontext changes a picture you give it. Say what to change, e.g. \u201cmake it night\u201d. It ignores the negative prompt unless Prompt strength is above 1.' },
+  [CHROMA]: { label: 'Chroma', family: 'chroma', kind: 'unet', tag: 'chroma', guess: /chroma/i,
+    d: { steps: 26, cfg: 4, sampler: 'euler', scheduler: 'beta' },
+    files: { clip1: { label: 'Text reader', hint: 'T5-XXL', guess: /t5xxl/i }, vae: { guess: /(^|[\\/])ae\.safetensors$|flux.*vae/i } },
+    note: 'Chroma is built on FLUX.1 schnell and reads the negative prompt. Describe the picture in plain sentences.' },
+  [ZIMAGE]: { label: 'Z-Image', family: 'zimage', kind: 'unet', tag: 'zimage', guess: /z.?image(?!.*turbo)/i, shift: 3, clipType: 'lumina2',
+    d: { steps: 30, cfg: 4, sampler: 'res_multistep', scheduler: 'simple' }, files: zimageFiles(),
+    note: 'Z-Image reads plain sentences and the negative prompt. It takes 30 to 50 steps.' },
+  [ZTURBO]: { label: 'Z-Image Turbo', family: 'zimage', kind: 'unet', tag: 'zimage', guess: /z.?image.*turbo/i, shift: 3, clipType: 'lumina2', noNeg: true,
+    d: { steps: 8, cfg: 1, sampler: 'res_multistep', scheduler: 'simple' }, files: zimageFiles(),
+    note: 'Z-Image Turbo makes a picture in about 8 steps and ignores the negative prompt unless Prompt strength is above 1. Z-Image LoRAs load into it.' },
+};
+// SD 1.5 draws at about half the size of the others: switching between them moves the size along when it no longer fits.
+function fitSizeToRecipe(wf) {
+  const r = RECIPES[wf]; if (!r) return;
+  const [w, h] = $('#sizePreset').value === 'custom' ? [+$('#width').value, +$('#height').value] : $('#sizePreset').value.split('x').map(Number);
+  const area = (w || 1024) * (h || 1024);
+  if (r.small && area > 768 * 768) $('#sizePreset').value = '512x512';
+  else if (!r.small && area < 640 * 640) $('#sizePreset').value = '1024x1024';
+  else return;
+  $$('.custom-size').forEach(e => e.hidden = true);
+}
+const WF_DEFAULTS = Object.fromEntries(Object.entries(RECIPES).map(([id, r]) => [id, r.d]));
+const isBuiltinWf = id => id in RECIPES;
+const isCkptWf = id => RECIPES[id]?.kind === 'ckpt';
+const isUnetWf = id => RECIPES[id]?.kind === 'unet';
+const recipeForFamily = fam => Object.keys(RECIPES).find(id => RECIPES[id].family === fam);
+const withTags = (text, tags, has) => !tags || has.test(text) ? text : text.trim() ? `${tags}, ${text}` : tags;
 function renderWfSelect() {
   const want = LS.get('imgSettings', {}).wf || QWEN;
   $('#wfSelect').innerHTML =
-    `<option value="${QWEN}">Qwen Image 2.1</option>` +
-    `<option value="${BUILTIN}">Checkpoint: SDXL / Illustrious</option>` +
+    Object.entries(RECIPES).map(([id, r]) => `<option value="${id}">${esc(r.label)}</option>`).join('') +
     workflows.map(w => `<option value="${w.id}">Custom: ${esc(w.name)}</option>`).join('') +
     `<option value="${IMPORT_WF}">Import a ComfyUI workflow…</option>`;
   $('#wfSelect').value = isBuiltinWf(want) || workflows.some(w => w.id === want) ? want : QWEN;
@@ -1716,11 +1806,19 @@ function renderWfSelect() {
 // Says why in a note above the button and holds the button, instead of letting ComfyUI fail halfway.
 function imgModelBlock() {
   const f = $('#qUnet').value;
-  if (!(imgMode === 'edit' || $('#wfSelect').value === QWEN) || !f || /qwen[\s_-]*image[\s_-]*2[._]?1/i.test(f)) return '';
+  if (isUnetWf($('#wfSelect').value)) return unetModelBlock();
+  if ($('#wfSelect').value !== QWEN || !f || /qwen[\s_-]*image[\s_-]*2[._]?1/i.test(f)) return '';
   const name = f.split(/[\\/]/).pop().replace(/\.(safetensors|gguf|ckpt|pt|pth|bin)$/i, '');
   return imgMode === 'edit'
     ? `${name} can't edit pictures. Editing needs a Qwen Image 2.1 image model: pick one under Look, Image model.`
     : `${name} doesn't work with the Qwen Image 2.1 recipe. Pick a Qwen Image 2.1 file under Look, Image model, or pick another recipe.`;
+}
+// The same for FLUX.1, Kontext, Chroma and Z-Image: only when the file's name clearly belongs to another recipe.
+function unetModelBlock() {
+  const wf = $('#wfSelect').value, f = $('#uUnet').value, r = RECIPES[wf];
+  if (!f || r.guess.test(f)) return '';
+  const other = /qwen[\s_-]*image/i.test(f) ? 'Qwen Image' : Object.values(RECIPES).find(o => o.kind === 'unet' && o !== r && o.guess.test(f))?.label;
+  return other ? `This looks like a ${other} file, which doesn't work with the ${r.label} recipe. Pick a ${r.label} file under Look, Image model, or pick another recipe.` : '';
 }
 function updateImgModelCheck() {
   try {   // can run once before the Images state further down is set up: then it just waits for the next call
@@ -1733,22 +1831,39 @@ function updateQwenFilesSummary() {
   const short = v => (v || '').replace(/\.(safetensors|ckpt|pt|bin)$/i, '');
   const el = $('#qwenFilesSummary');
   if (el) el.textContent = $('#qClip').value || $('#qVae').value ? `${short($('#qClip').value) || 'none'} · ${short($('#qVae').value) || 'none'}` : 'waiting for ComfyUI';
+  const ue = $('#unetFilesSummary'), uf = RECIPES[$('#wfSelect').value]?.files;
+  if (ue && uf) ue.textContent = $('#uClip1').value || $('#uVae').value
+    ? [$('#uClip1').value, uf.clip2 ? $('#uClip2').value : null, $('#uVae').value].filter(x => x !== null).map(x => short(x) || 'none').join(' · ') : 'waiting for ComfyUI';
   if (typeof updateModelSummary === 'function' && $('#modelSummary')) updateModelSummary();
   updateImgModelCheck();
 }
 $('#qUnet').addEventListener('change', updateImgModelCheck);
 // ComfyUI is offline: say so inside the empty pickers instead of showing blank boxes.
 function comfyOfflinePickers() {
-  for (const id of ['ckpt', 'qUnet', 'qClip', 'qVae', 'sampler', 'scheduler']) {
+  for (const id of ['ckpt', 'qUnet', 'qClip', 'qVae', 'uUnet', 'uClip1', 'uClip2', 'uVae', 'sampler', 'scheduler']) {
     const sel = $('#' + id);
     if (sel && !sel.options.length) sel.innerHTML = '<option value="">(start ComfyUI to see these)</option>';
   }
   updateQwenFilesSummary();
 }
 function onWfChange() {
-  const wf = $('#wfSelect').value;
-  $('#builtinOpts').hidden = wf !== BUILTIN;
+  const wf = $('#wfSelect').value, r = RECIPES[wf];
+  $('#wfSelect').dataset.prev = wf;
+  $('#builtinOpts').hidden = !isCkptWf(wf);
   $('#qwenOpts').hidden = wf !== QWEN;
+  $('#unetOpts').hidden = !isUnetWf(wf);
+  if (r?.files) {
+    const lab = f => `${esc(f.label)} <span class="muted">(text encoder, usually ${esc(f.hint)})</span>`;
+    $('#uClip1Label').innerHTML = lab(r.files.clip1);
+    $('#uClip2Box').hidden = !r.files.clip2;
+    if (r.files.clip2) $('#uClip2Label').innerHTML = lab(r.files.clip2);
+  }
+  // Edit mode lists only the recipes that can edit a picture
+  for (const o of $('#wfSelect').options) o.disabled = imgMode === 'edit' && !RECIPES[o.value]?.edit;
+  updatePromptHelp();
+  $('#recipeNote').hidden = !r?.note; $('#recipeNote').textContent = r?.note || '';
+  $('#predBox').hidden = $('#predHint').hidden = !r?.pred;
+  if (r?.pred) updatePredHint();
   $('#samplerOpts').hidden = !isBuiltinWf(wf);
   $('#deleteWf').hidden = isBuiltinWf(wf);
   $('#overrideSize').closest('.checkline').hidden = isBuiltinWf(wf);
@@ -1757,14 +1872,95 @@ function onWfChange() {
   updateFineSummary();
   updateQwenFilesSummary();
   // The big square sizes only suit Qwen Image; SDXL checkpoints fall apart above ~1 MP.
-  const qs = $('#sizeQwen'); if (qs) qs.disabled = wf === BUILTIN;
-  if (refsReady && imgMode !== 'edit') { renderEditRefs(); renderGallery(); }   // reference images are Qwen only
+  const qs = $('#sizeQwen'); if (qs) qs.disabled = isCkptWf(wf);
+  if (refsReady) { renderEditRefs(); renderGallery(); }   // only some recipes read reference images
 }
+// Every recipe keeps its own files, so Pony and NoobAI, or FLUX.1 dev and Chroma, don't share one.
+// leaving: only a file that fits is kept, so one that was merely first in the list isn't.
+function rememberRecipe(wf, leaving = false) {
+  const r = RECIPES[wf], fits = f => !leaving || (r.guess ? r.guess.test(f) : !otherArch(f, wf));
+  if (isCkptWf(wf) && $('#ckpt').value && fits($('#ckpt').value)) LS.set('recipeCkpt', { ...LS.get('recipeCkpt', {}), [wf]: $('#ckpt').value });
+  if (isUnetWf(wf) && $('#uUnet').value && fits($('#uUnet').value)) LS.set('recipeFiles', { ...LS.get('recipeFiles', {}),
+    [wf]: { unet: $('#uUnet').value, clip1: $('#uClip1').value, clip2: $('#uClip2').value, vae: $('#uVae').value } });
+}
+// A checkpoint whose name says it needs another recipe (an SD 1.5 or SD 3.5 file under SDXL).
+const otherArch = (c, wf) => Object.entries(RECIPES).some(([id, o]) => o.kind === 'ckpt' && id !== wf
+  && MODEL_TYPES[o.family].arch !== MODEL_TYPES[RECIPES[wf].family].arch && o.guess?.test(c));
+/** The checkpoint for the SDXL recipe, whatever recipe the Images tab is on (Roleplay's pictures use it). */
+function sdxlCkpt() {
+  const cur = $('#ckpt').value, wf = $('#wfSelect').value, list = comfy.ckpts || [], mem = LS.get('recipeCkpt', {})[BUILTIN];
+  if (cur && !otherArch(cur, BUILTIN) && (!isCkptWf(wf) || MODEL_TYPES[RECIPES[wf].family].arch === 'sdxl')) return cur;
+  return list.includes(mem) ? mem : list.find(c => !otherArch(c, BUILTIN)) || '';
+}
+function restoreRecipeCkpt() {
+  const wf = $('#wfSelect').value, r = RECIPES[wf];
+  if (r?.kind !== 'ckpt') return;
+  const has = v => v && [...$('#ckpt').options].some(o => o.value === v);
+  const mem = LS.get('recipeCkpt', {})[wf];
+  const fits = c => r.guess ? r.guess.test(c) : !otherArch(c, wf);
+  const want = has(mem) ? mem : !fits($('#ckpt').value) ? comfy.ckpts.find(c => fits(c) && r.best?.test(c)) || comfy.ckpts.find(fits) : null;
+  if (want && want !== $('#ckpt').value) { $('#ckpt').value = want; saveImgForm(); }
+  if (r.pred) updatePredHint();
+}
+// The image-model recipes remember their own files too: FLUX.1 dev, schnell, Kontext and Chroma each use a
+// different image model. A first visit picks the file whose name fits, and the usual helper files.
+function restoreRecipeFiles() {
+  const wf = $('#wfSelect').value, r = RECIPES[wf];
+  if (r?.kind !== 'unet') return;
+  const mem = LS.get('recipeFiles', {})[wf] || {};
+  const set = (id, list, saved, re) => {
+    const sel = $('#' + id); list = list || [];
+    const v = saved && list.includes(saved) ? saved : re && !re.test(sel.value) ? list.find(x => re.test(x)) : null;
+    if (v && v !== sel.value) sel.value = v;
+  };
+  set('uUnet', comfy.unets, mem.unet, r.guess);
+  set('uClip1', comfy.clips, mem.clip1, r.files.clip1.guess);
+  if (r.files.clip2) set('uClip2', comfy.clips, mem.clip2, r.files.clip2.guess);
+  set('uVae', comfy.vaes, mem.vae, r.files.vae.guess);
+  saveImgForm();
+}
+// The files a recipe would use, without touching the Images tab (the LoRA tab's comparison grid uses this).
+function recipeFilesFor(wf) {
+  const r = RECIPES[wf], mem = LS.get('recipeFiles', {})[wf] || {};
+  const pick = (list = [], saved, re) => list.includes(saved) ? saved : list.find(x => re?.test(x)) || list[0] || '';
+  return { unet: pick(comfy.unets, mem.unet, r.guess), clip1: pick(comfy.clips, mem.clip1, r.files.clip1.guess),
+    clip2: r.files.clip2 ? pick(comfy.clips, mem.clip2, r.files.clip2.guess) : '', vae: pick(comfy.vaes, mem.vae, r.files.vae.guess) };
+}
+$('#unetOpts').addEventListener('change', () => {
+  rememberRecipe($('#wfSelect').value); updateQwenFilesSummary();
+});
+$('#ckpt').addEventListener('change', () => {
+  const wf = $('#wfSelect').value;
+  rememberRecipe(wf);
+  if (RECIPES[wf]?.pred) updatePredHint();
+});
+// Standard or v-prediction: Auto reads it from the checkpoint file (the server looks for the v_pred key).
+var ckptPred = {};   // checkpoint -> what the server read from it. var: onWfChange can run before this line has
+async function ckptInfo(ckpt) {
+  if (!ckpt) return null;
+  if (!(ckpt in ckptPred)) {
+    try { ckptPred[ckpt] = await api('/api/train/model_info?folder=checkpoints&name=' + encodeURIComponent(ckpt)); }
+    catch { return null; }   // not remembered, so the next look tries again
+  }
+  return ckptPred[ckpt];
+}
+async function ckptPrediction(ckpt) { return (await ckptInfo(ckpt))?.prediction ?? null; }
+async function updatePredHint() {
+  const ckpt = $('#ckpt').value, el = $('#predHint');
+  if ($('#predMode').value !== 'auto') { el.textContent = 'Set by hand. Auto reads it from the art model file.'; return; }
+  el.textContent = 'Auto: reading the art model file…';
+  const found = await ckptPrediction(ckpt);
+  if (ckpt !== $('#ckpt').value || $('#predMode').value !== 'auto') return;
+  el.textContent = found === 'v' ? 'Auto: this art model uses v-prediction.' : found === 'eps' ? 'Auto: this art model uses standard prediction.'
+    : 'Auto: Lumi couldn\u2019t read the file, so ComfyUI decides.';
+}
+$('#predMode').addEventListener('change', updatePredHint);
 // The Model fold says what's picked even when it's closed, so the panel can stay short.
 function updateModelSummary() {
   const wf = $('#wfSelect').value, label = $('#wfSelect').selectedOptions[0]?.textContent || '';
-  const name = wf === BUILTIN ? ($('#ckpt').value ? label.replace(/^Checkpoint:\s*/, '') : '')
+  const name = isCkptWf(wf) ? ($('#ckpt').value ? label.replace(/^Checkpoint:\s*/, '') : '')
     : wf === QWEN ? ($('#qUnet').value ? label.replace(/\s*\(.*\)$/, '') : '')
+    : isUnetWf(wf) ? ($('#uUnet').value ? label : '')
     : label.replace(/^Custom:\s*/, '');
   const loras = $$('#loraRows .lora-row').length;
   $('#modelSummary').textContent = (name || 'waiting for ComfyUI') + (loras ? ` + ${loras} LoRA${loras > 1 ? 's' : ''}` : '');
@@ -1774,8 +1970,10 @@ $('#modelFold').addEventListener('toggle', () => LS.set('modelFoldOpen', $('#mod
 $('#modelFold').addEventListener('change', () => setTimeout(updateModelSummary));
 new MutationObserver(updateModelSummary).observe($('#loraRows'), { childList: true });
 function updateNegHint() {
-  const ignored = isBuiltinWf($('#wfSelect').value) && +$('#cfg').value <= 1;
-  $('#negHint').textContent = ignored ? '(ignored while Prompt strength is 1; raise it under Fine-tune)' : '';
+  const r = RECIPES[$('#wfSelect').value];
+  const ignored = !!r && +$('#cfg').value <= 1;
+  $('#negHint').textContent = ignored && r.noNeg ? `(${r.label.replace(/ (dev|schnell)$/, '')} doesn\u2019t use it)`
+    : ignored ? '(ignored while Prompt strength is 1; raise it under Fine-tune)' : '';
   $('#imgNeg').disabled = ignored;
 }
 $('#cfg').addEventListener('input', updateNegHint);
@@ -1788,7 +1986,11 @@ $('#wfSelect').onchange = e => {
     $('#wfFile').click();
     return;
   }
-  $('#wfSelect').dataset.prev = $('#wfSelect').value;
+  rememberRecipe($('#wfSelect').dataset.prev, true);   // the files on show still belong to the recipe you're leaving
+  if (imgMode === 'edit') LS.set('editWf', $('#wfSelect').value);
+  restoreRecipeCkpt();
+  restoreRecipeFiles();
+  fitSizeToRecipe($('#wfSelect').value);
   const d = WF_DEFAULTS[$('#wfSelect').value];
   if (d) {   // switching model family -> load that family's recommended sampler settings
     $('#steps').value = d.steps; $('#cfg').value = d.cfg;
@@ -1827,8 +2029,8 @@ $('#deleteWf').onclick = () => {
 $('#sizePreset').onchange = () => { $$('.custom-size').forEach(e => e.hidden = $('#sizePreset').value !== 'custom'); saveImgForm(); };
 
 // Selects filled from ComfyUI later; their saved values are applied in loadComfyInfo().
-const COMFY_SELECTS = ['ckpt', 'sampler', 'scheduler', 'qUnet', 'qClip', 'qVae'];
-const IMG_FIELDS = ['imgPrompt', 'imgNeg', 'sizePreset', 'width', 'height', 'batch', 'steps', 'cfg', 'seed', 'editRes', ...COMFY_SELECTS];
+const COMFY_SELECTS = ['ckpt', 'sampler', 'scheduler', 'qUnet', 'qClip', 'qVae', 'uUnet', 'uClip1', 'uClip2', 'uVae'];
+const IMG_FIELDS = ['imgPrompt', 'imgNeg', 'sizePreset', 'width', 'height', 'batch', 'steps', 'cfg', 'seed', 'editRes', 'predMode', ...COMFY_SELECTS];
 function readImageForm() {
   let [w, h] = $('#sizePreset').value === 'custom' ? [+$('#width').value, +$('#height').value] : $('#sizePreset').value.split('x').map(Number);
   const cfg = parseFloat($('#cfg').value);
@@ -1836,8 +2038,9 @@ function readImageForm() {
     wf: $('#wfSelect').value, prompt: $('#imgPrompt').value.trim(), negative: $('#imgNeg').value.trim(),
     width: w || 1024, height: h || 1024, batch: Math.max(1, Math.min(8, +$('#batch').value || 1)),
     steps: +$('#steps').value || 25, cfg: Number.isFinite(cfg) ? cfg : 1, seed: Number($('#seed').value),
-    ckpt: $('#ckpt').value, sampler: $('#sampler').value, scheduler: $('#scheduler').value,
+    ckpt: $('#ckpt').value, sampler: $('#sampler').value, scheduler: $('#scheduler').value, pred: $('#predMode').value,
     unet: $('#qUnet').value, clip: $('#qClip').value, vae: $('#qVae').value,
+    files: { unet: $('#uUnet').value, clip1: $('#uClip1').value, clip2: $('#uClip2').value, vae: $('#uVae').value },
     mode: imgMode, refs: refsOn() ? [...curRefs()] : [], editRes: +$('#editRes').value, loras: imgLoras.map(l => ({ ...l })),
     overrideSize: $('#overrideSize').checked, unload: $('#unloadBeforeImg').checked,
   };
@@ -1916,6 +2119,7 @@ function applyPreset(p) {
   imgLoras = (s.loras || []).map(l => ({ ...l }));
   imgLoras.filter(l => allLoras.length && !allLoras.includes(l.name)).forEach(l => missing.push(l.name));
   LS.set('imgLoras', imgLoras);
+  rememberRecipe($('#wfSelect').value);
   renderLoraRows(); updateNegHint(); saveImgForm();
   return missing;
 }
@@ -1963,16 +2167,42 @@ $('#presetDel').onclick = () => {
 };
 renderPresets('');
 
+// Checkpoint recipes (SDXL, Pony, NoobAI, SD 1.5, SD 3.5, Lumina 2). p.pred: 'v' or 'eps' to set the prediction type; anything else leaves
+// it to ComfyUI, which reads the same v_pred key from the file.
 function builtinGraph(p) {
-  return {
+  const r = RECIPES[p.wf] || RECIPES[BUILTIN];
+  const g = {
     '4': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: p.ckpt } },
     '5': { class_type: 'EmptyLatentImage', inputs: { width: p.width, height: p.height, batch_size: p.batch } },
-    '6': { class_type: 'CLIPTextEncode', inputs: { text: p.prompt, clip: ['4', 1] } },
-    '7': { class_type: 'CLIPTextEncode', inputs: { text: p.negative, clip: ['4', 1] } },
+    '6': { class_type: 'CLIPTextEncode', inputs: { text: withTags(p.prompt, r.pos, r.has), clip: ['4', 1] } },
+    '7': { class_type: 'CLIPTextEncode', inputs: { text: withTags(p.negative, r.neg, r.hasNeg), clip: ['4', 1] } },
     '3': { class_type: 'KSampler', inputs: { seed: p.seed, steps: p.steps, cfg: p.cfg, sampler_name: p.sampler, scheduler: p.scheduler, denoise: 1, model: ['4', 0], positive: ['6', 0], negative: ['7', 0], latent_image: ['5', 0] } },
     '8': { class_type: 'VAEDecode', inputs: { samples: ['3', 0], vae: ['4', 2] } },
     '9': { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },   // server saves it to your output folder
   };
+  if (r.latent === 'sd3') g['5'].class_type = 'EmptySD3LatentImage';   // 16-channel models
+  if (r.lead) {   // the model's own instruction goes first, then the prompt
+    const L = r.lead(p.ckpt);
+    g['6'].inputs.text = L.pos + g['6'].inputs.text; g['7'].inputs.text = L.neg + g['7'].inputs.text;
+  }
+  if (r.shift) {
+    g['12'] = { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['4', 0], shift: r.shift } };
+    g['3'].inputs.model = ['12', 0];
+  }
+  if (p.te3) {   // an SD 3.5 file without text encoders: clip_g, clip_l and t5xxl from the text_encoders folder
+    g['13'] = { class_type: 'TripleCLIPLoader', inputs: { clip_name1: p.te3[0], clip_name2: p.te3[1], clip_name3: p.te3[2] } };
+    g['6'].inputs.clip = g['7'].inputs.clip = ['13', 0];
+  }
+  if (r.pred && (p.pred === 'v' || p.pred === 'eps')) {
+    const v = p.pred === 'v';
+    g['10'] = { class_type: 'ModelSamplingDiscrete', inputs: { model: ['4', 0], sampling: v ? 'v_prediction' : 'eps', zsnr: v } };
+    g['3'].inputs.model = ['10', 0];
+    if (v) {   // keeps colours from burning out at normal prompt strengths
+      g['11'] = { class_type: 'RescaleCFG', inputs: { model: ['10', 0], multiplier: 0.7 } };
+      g['3'].inputs.model = ['11', 0];
+    }
+  }
+  return g;
 }
 
 // Mirrors ComfyUI's official "Text to Image (Qwen Image 2.1)" template (minus its optional prompt-enhancer branch).
@@ -2010,6 +2240,60 @@ function addQwenRefs(g, refs) {
   });
 }
 
+// The prompt box says what to write for the mode and recipe.
+function updatePromptHelp() {
+  if (!refsReady) return;
+  const edit = imgMode === 'edit';
+  $('#imgPrompt').placeholder = edit && !namesRefs() ? 'Describe the change, e.g. "make it a snowy winter night" or "turn the jacket red"'
+    : edit ? 'Describe the change, e.g. "make it a snowy winter night" or "put the jacket from <image2> on the person"'
+    : 'Describe the picture: what is in it, the light, the style';
+}
+// FLUX.1 dev / schnell, Chroma and Z-Image, after ComfyUI's own templates: an image model file, its text
+// encoders and the VAE. At prompt strength 1, FLUX.1 and Z-Image Turbo ignore the negative prompt, so it is
+// zeroed out. Above 1 it counts, so it gets a real text box (and with it the safety negative).
+function unetGraph(p) {
+  const r = RECIPES[p.wf], f = p.files || {}, zeroNeg = r.noNeg && !(+p.cfg > 1);
+  const g = {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: f.unet, weight_dtype: 'default' } },
+    '2': r.files.clip2 ? { class_type: 'DualCLIPLoader', inputs: { clip_name1: f.clip1, clip_name2: f.clip2, type: 'flux', device: 'default' } }
+      : { class_type: 'CLIPLoader', inputs: { clip_name: f.clip1, type: r.clipType || r.family, device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: f.vae } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: p.prompt, clip: ['2', 0] } },
+    '5': zeroNeg ? { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['4', 0] } }
+      : { class_type: 'CLIPTextEncode', inputs: { text: p.negative, clip: ['2', 0] } },
+    '6': { class_type: 'EmptySD3LatentImage', inputs: { width: p.width, height: p.height, batch_size: p.batch } },
+    '7': { class_type: 'KSampler', inputs: { model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0], seed: p.seed, steps: p.steps, cfg: p.cfg, sampler_name: p.sampler, scheduler: p.scheduler, denoise: 1 } },
+    '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
+    '9': { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },
+  };
+  if (r.guidance) {
+    g['10'] = { class_type: 'FluxGuidance', inputs: { conditioning: ['4', 0], guidance: r.guidance } };
+    g['7'].inputs.positive = ['10', 0];
+  }
+  if (r.shift) {   // Z-Image, after ComfyUI's own template
+    g['11'] = { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['1', 0], shift: r.shift } };
+    g['7'].inputs.model = ['11', 0];
+  }
+  return g;
+}
+// FLUX.1 Kontext, after ComfyUI's own Kontext template: each picture is scaled to a size Kontext likes and
+// joined to the prompt as a reference. Editing starts from the first picture; Create starts from a blank canvas.
+function kontextGraph(p) {
+  const g = unetGraph({ ...p, batch: p.mode === 'edit' ? 1 : p.batch });
+  let cond = ['4', 0];
+  (p.refs || []).forEach((ref, i) => {
+    const b = 20 + i * 4;
+    g[b] = { class_type: 'LoadImage', inputs: { image: ref.name } };
+    g[b + 1] = { class_type: 'FluxKontextImageScale', inputs: { image: [String(b), 0] } };
+    g[b + 2] = { class_type: 'VAEEncode', inputs: { pixels: [String(b + 1), 0], vae: ['3', 0] } };
+    g[b + 3] = { class_type: 'ReferenceLatent', inputs: { conditioning: cond, latent: [String(b + 2), 0] } };
+    cond = [String(b + 3), 0];
+  });
+  g['10'].inputs.conditioning = cond;
+  if (p.mode === 'edit') { delete g['6']; g['7'].inputs.latent_image = ['22', 0]; }   // the first picture's own latent
+  return g;
+}
+
 // ---- edit mode state
 var refsReady = false;   // var, not let: onWfChange can run before this part of the file has
 let imgMode = LS.get('imgMode', 'create');
@@ -2017,8 +2301,10 @@ let imgMode = LS.get('imgMode', 'create');
 const refsBy = { edit: LS.get('editRefs', []), create: LS.get('createRefs', []) };
 const MAX_REFS = 4;
 const curRefs = () => refsBy[imgMode === 'edit' ? 'edit' : 'create'];
-// Create can take reference images too, but only Qwen Image reads them.
-const refsOn = () => imgMode === 'edit' || $('#wfSelect').value === QWEN;
+// Create can take reference images too, but only the recipes marked refs (Qwen Image, Kontext) read them.
+const refsOn = () => imgMode === 'edit' || !!RECIPES[$('#wfSelect').value]?.refs;
+// Qwen Image reads <image1>, <image2>… in the prompt; Kontext just looks at the pictures.
+const namesRefs = () => $('#wfSelect').value !== KONTEXT;
 refsReady = true;
 
 function refFromUrl(url) {
@@ -2051,14 +2337,17 @@ function renderEditRefs() {
   LS.set('editRefs', refsBy.edit); LS.set('createRefs', refsBy.create);
   const edit = imgMode === 'edit', refs = curRefs();
   $('#editOpts').hidden = !refsOn();
-  $('#editResRow').hidden = !edit;
-  $('#refsLabel').innerHTML = edit
+  $('#editResRow').hidden = !edit || !namesRefs();   // Qwen Image's reading size; Kontext sizes the picture itself
+  $('#refsLabel').innerHTML = !namesRefs()
+    ? (edit ? 'Images <span class="muted">(the first is edited; Kontext also looks at the others)</span>'
+      : 'Reference images <span class="muted">(optional; Kontext looks at them while it draws)</span>')
+    : edit
     ? 'Images <span class="muted">(the first is edited; mention the others in the prompt as &lt;image2&gt;, &lt;image3&gt;…)</span>'
     : 'Reference images <span class="muted">(optional; mention them in the prompt as &lt;image1&gt;, &lt;image2&gt;…)</span>';
   $('#editFile').setAttribute('aria-label', edit ? 'Add images to edit' : 'Add reference images');
   const box = $('#editRefs');
   box.innerHTML = refs.map((r, i) => `
-    <div class="ref"><img src="${esc(r.url)}" data-full="${esc(r.url)}" alt="Reference image"><span class="tag">${edit && i === 0 ? 'edit' : '&lt;image' + (i + 1) + '&gt;'}</span>
+    <div class="ref"><img src="${esc(r.url)}" data-full="${esc(r.url)}" alt="Reference image"><span class="tag">${edit && i === 0 ? 'edit' : namesRefs() ? '&lt;image' + (i + 1) + '&gt;' : 'ref'}</span>
     <button data-rmref="${i}" title="Remove" data-asset="A013">Remove</button></div>`).join('') +
     (refs.length < MAX_REFS ? `<div class="ref add" id="addRef">${refs.length ? 'Add reference image' : edit ? 'Drop, paste or click to add the image to edit' : 'Drop, paste or click to add a reference image'}</div>` : '');
   const add = $('#addRef');
@@ -2094,13 +2383,22 @@ function setImgMode(mode) {
   imgMode = mode; LS.set('imgMode', mode);
   $$('#imgMode button').forEach(b => { b.classList.toggle('active', b.dataset.mode === mode); b.setAttribute('aria-pressed', String(b.dataset.mode === mode)); });
   const edit = mode === 'edit';
-  if (edit && $('#wfSelect').value !== QWEN) { $('#wfSelect').value = QWEN; $('#wfSelect').onchange(); }
-  $('#wfSelect').disabled = edit;
+  // Edit uses an editing recipe (the last one picked there); leaving Edit goes back to the recipe from before.
+  const wfNow = $('#wfSelect').value;
+  if (edit && !RECIPES[wfNow]?.edit) {
+    LS.set('wfBeforeEdit', wfNow);
+    const want = LS.get('editWf', QWEN);
+    imgMode = mode;   // so the change below lists only the editing recipes
+    $('#wfSelect').value = RECIPES[want]?.edit ? want : QWEN; $('#wfSelect').onchange();
+  } else if (!edit && LS.get('wfBeforeEdit', null)) {
+    const back = LS.get('wfBeforeEdit', null); LS.set('wfBeforeEdit', null);
+    imgMode = mode;
+    if ([...$('#wfSelect').options].some(o => o.value === back) && back !== wfNow) { $('#wfSelect').value = back; $('#wfSelect').onchange(); }
+  }
+  imgMode = mode;
+  onWfChange();
   $('#sizeOpts').hidden = edit;
   $('#batchOpts').hidden = edit;
-  $('#imgPrompt').placeholder = edit
-    ? 'Describe the change, e.g. "make it a snowy winter night" or "put the jacket from <image2> on the person"'
-    : 'Describe the picture: what is in it, the light, the style';
   if (!generating) $('#genBtn').textContent = edit ? 'Edit image' : 'Generate';
   renderEditRefs();
   renderGallery();   // shows/hides the "Ref" buttons
@@ -2166,7 +2464,8 @@ function applyLoras(g, loras) {
   if (!user) return;
   const origModel = user.inputs.model;
   const ckpt = Object.entries(g).find(([, n]) => n.class_type === 'CheckpointLoaderSimple');
-  const origClip = ckpt ? [ckpt[0], 1] : null;
+  const ownClip = !Object.values(g).some(n => /CLIPLoader$/.test(n.class_type));   // SD 3.5 may load its text encoders apart
+  const origClip = ckpt && ownClip ? [ckpt[0], 1] : null;
   let model = origModel, clip = origClip;
   const ids = new Set();
   loras.forEach((l, i) => {
@@ -2204,20 +2503,47 @@ async function loadLoraList() {
   renderLoraRows();
   window.rpComfyChanged?.();   // the Roleplay pictures panel lists these models and LoRAs too
 }
+// What a LoRA was made for: Lumi's own LoRAs know their model type; a downloaded one counts only when its file
+// says so clearly (modelspec or kohya metadata). Unknown means no note.
+var loraArch = {};   // downloaded LoRA -> arch, or null when the file doesn't say
+function loraBase(name) {
+  const m = loraMeta(name);
+  if (MODEL_TYPES[m?.family]) return { family: m.family, arch: MODEL_TYPES[m.family].arch };
+  if (!(name in loraArch)) {
+    loraArch[name] = null;
+    api('/api/train/model_info?folder=loras&name=' + encodeURIComponent(name))
+      .then(j => { if (j.arch) { loraArch[name] = j.arch; renderLoraRows(); } }, () => {});
+  }
+  const arch = loraArch[name];   // Chroma is built on FLUX.1, so its LoRAs count as that type
+  return !arch ? null : arch === 'chroma' ? { family: 'chroma', arch: MODEL_TYPES.chroma.arch } : { arch };
+}
+const baseLabel = b => b.family ? MODEL_TYPES[b.family].label : ARCH_LABEL[b.arch] || b.arch;
+const basesDiffer = (a, b) => a.arch !== b.arch || (a.family && b.family && a.family !== b.family);
+function loraNote(b, fam) {
+  if (!b || !MODEL_TYPES[fam]) return '';
+  const t = MODEL_TYPES[fam];
+  if (b.arch !== t.arch) return `Problem: this LoRA was trained for ${baseLabel(b)} and won't work with this model`;
+  if (b.family && b.family !== fam) return `Made for ${baseLabel(b)}, so it may look different with ${t.label}`;
+  return '';
+}
 function renderLoraRows() {
-  const fam = $('#wfSelect').value === QWEN || imgMode === 'edit' ? 'qwen21' : $('#wfSelect').value === BUILTIN ? 'sdxl' : null;
+  const fam = RECIPES[$('#wfSelect').value]?.family || null;
+  const bases = imgLoras.map(l => loraBase(l.name));
+  const notes = bases.map(b => loraNote(b, fam));
+  const known = bases.filter(Boolean);
+  const mixed = !notes.some(Boolean) && known.some(a => known.some(b => basesDiffer(a, b)));
   $('#loraRows').innerHTML = imgLoras.map((l, i) => {
     const m = loraMeta(l.name);
-    const warn = m && fam && m.family !== fam ? `<small data-asset="A031">Problem: this LoRA was trained for ${m.family === 'qwen21' ? 'Qwen Image' : 'SDXL/Illustrious'} and won't work with this model</small>` : '';
+    const warn = notes[i] ? `<small data-asset="A031">${esc(notes[i])}</small>` : '';
     const short = esc(l.name.split(/[\\/]/).pop().replace(/\.safetensors$/, ''));
     return `<div class="lora-row" title="${esc(l.name)}${m?.trigger ? ' · trigger: ' + esc(m.trigger) : ''}">
       <span class="ellipsis text-2">${short}${m?.trigger ? ` <span class="muted">(${esc(m.trigger)})</span>` : ''}</span>
       <input type="range" min="0" max="1.5" step="0.05" value="${Math.min(1.5, Math.max(0, l.strength))}" data-lr="${i}" title="Drag to set the strength" aria-label="Strength of ${short}">
       <input type="number" class="input lora-num" min="-2" max="3" step="0.05" value="${l.strength}" data-ln="${i}" title="Strength: type a value (slider covers 0–1.5)" aria-label="Strength of ${short}, typed">
       <button class="x" data-lx="${i}" title="Remove" aria-label="Remove ${short}" data-asset="A013">Remove</button>${warn}</div>`;
-  }).join('');
+  }).join('') + (mixed ? '<small class="lora-mix">These LoRAs were made for different model types, so they may not mix well.</small>' : '');
   $('#loraAdd').innerHTML = '<option value="">Add a LoRA…</option>' + allLoras.filter(n => !imgLoras.some(l => l.name === n))
-    .map(n => { const m = loraMeta(n); return `<option value="${esc(n)}">${esc(n.replace(/\.safetensors$/, ''))}${m ? ` · ${m.family === 'qwen21' ? 'Qwen' : 'SDXL'}` : ''}</option>`; }).join('');
+    .map(n => { const m = loraMeta(n); return `<option value="${esc(n)}">${esc(n.replace(/\.safetensors$/, ''))}${m ? ` · ${MODEL_TYPES[m.family]?.short || 'SDXL'}` : ''}</option>`; }).join('');
   if (!allLoras.length) $('#loraAdd').innerHTML = (!comfy.samplers.length ? '<option value="">LoRAs show up once ComfyUI is running</option>' : '<option value="">No LoRAs yet: make one in the LoRA tab</option>');
 }
 $('#loraAdd').onchange = e => {
@@ -2254,16 +2580,33 @@ async function generateImages(p, onStatus = () => {}) {
   const seed = Number.isFinite(p.seed) && p.seed >= 0 ? p.seed : Math.floor(Math.random() * 2 ** 48);
   p = { ...p, seed, prompt: withTriggers(p.prompt, p.loras) };
   let graph;
-  if (p.mode === 'edit') {
+  const needFiles = () => {
+    const f = p.files || {}, r = RECIPES[p.wf];
+    if (!f.unet || !f.clip1 || (r.files.clip2 && !f.clip2) || !f.vae) throw new Error("Pick the image model, text readers and colour decoder under Look. If those lists are empty, ComfyUI isn't running yet, or the files aren't in its models folders.");
+  };
+  if (p.mode === 'edit' && p.wf === KONTEXT) {
+    if (!p.refs?.length) throw new Error('Add the picture you want to edit first.');
+    needFiles();
+    graph = kontextGraph(p);
+  } else if (p.mode === 'edit') {
     if (!p.refs?.length) throw new Error('Add the picture you want to edit first.');
     if (!p.unet || !p.clip || !p.vae) throw new Error("Pick the image model, text reader and colour decoder under Look. If those lists are empty, ComfyUI isn't running yet.");
     graph = qwenEditGraph(p);
+  } else if (isUnetWf(p.wf)) {
+    needFiles();
+    graph = p.wf === KONTEXT ? kontextGraph(p) : unetGraph(p);
   } else if (p.wf === QWEN) {
     if (!p.unet || !p.clip || !p.vae) throw new Error("Pick the image model, text reader and colour decoder under Look. If those lists are empty, ComfyUI isn't running yet.");
     graph = qwenGraph(p);
     if (p.refs?.length) addQwenRefs(graph, p.refs);   // a new picture at the chosen size; the references only guide it
-  } else if (p.wf === BUILTIN) {
+  } else if (isCkptWf(p.wf)) {
     if (!p.ckpt) throw new Error('No art model (checkpoint) is picked. If the list is empty, start ComfyUI and put a model in its models/checkpoints folder.');
+    if (RECIPES[p.wf].pred && !['v', 'eps'].includes(p.pred)) p.pred = await ckptPrediction(p.ckpt) === 'v' ? 'v' : null;   // Auto
+    if (RECIPES[p.wf].te3 && (await ckptInfo(p.ckpt))?.text_encoders === false) {
+      const c = comfy.clips || [], find = (...res) => res.map(re => c.find(x => re.test(x))).find(Boolean);
+      p.te3 = [find(/clip_g/i), find(/clip_l/i), find(/t5xxl_fp16/i, /t5xxl/i)];
+      if (!p.te3.every(Boolean)) throw new Error('This SD 3.5 file has no text readers of its own. Put clip_g, clip_l and a t5xxl file in ComfyUI\u2019s models/text_encoders folder, then press Check again.');
+    }
     graph = builtinGraph(p);
   } else {
     const w = workflows.find(x => x.id === p.wf);
@@ -2304,7 +2647,7 @@ async function generateImages(p, onStatus = () => {}) {
       }
       // ComfyUI only previews (temp folder); the app's server saves each image into your output folder.
       onStatus('Saving to your folder…');
-      const tag = p.mode === 'edit' ? 'edit' : p.wf === QWEN ? 'qwen' : p.wf === BUILTIN ? 'sdxl' : 'custom';
+      const tag = p.mode === 'edit' ? (p.wf === KONTEXT ? 'kontext-edit' : 'edit') : RECIPES[p.wf]?.tag || 'custom';
       const images = [];
       for (const im of all) {
         const s = await api('/api/save', { json: { filename: im.filename, subfolder: im.subfolder || '', type: im.type, tag } });
@@ -2366,7 +2709,8 @@ $('#genBtn').onclick = async () => {
 $('#imgPrompt').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#genBtn').click(); });
 
 function addToGallery(res) {
-  const wfName = res.mode === 'edit' ? 'Qwen Image 2.1 edit' : res.wf === QWEN ? 'Qwen Image 2.1' : res.wf === BUILTIN ? $('#ckpt').value : (workflows.find(w => w.id === res.wf)?.name || 'workflow');
+  const wfName = res.mode === 'edit' ? `${res.wf === KONTEXT ? 'FLUX.1 Kontext' : 'Qwen Image 2.1'} edit` : res.wf === QWEN ? 'Qwen Image 2.1'
+    : isCkptWf(res.wf) ? $('#ckpt').value : isUnetWf(res.wf) ? RECIPES[res.wf].label : (workflows.find(w => w.id === res.wf)?.name || 'workflow');
   for (const im of res.images.slice().reverse()) {
     gallery.unshift({ id: uid(), url: im.url, fileId: im.fileId, path: im.path, prompt: res.prompt, negative: res.negative, seed: res.seed, w: res.width, h: res.height, model: wfName, mode: res.mode, time: Date.now() });
   }
@@ -2514,8 +2858,8 @@ $('#enhanceBtn').onclick = async () => {
   const model = settings.enhanceModel || $('#chatModel').value;
   if (!model) return toastError(null, 'No chat model is available to write the prompt. Is Ollama running?');
   const btn = $('#enhanceBtn'); btn.disabled = true; setLabel(btn, 'Enhancing…');
-  const ckpt = ($('#wfSelect').value === BUILTIN ? $('#ckpt').value : '').toLowerCase();
-  const anime = /illustrious|pony|anime|wai|noob/.test(ckpt);
+  const ckpt = (isCkptWf($('#wfSelect').value) ? $('#ckpt').value : '').toLowerCase();
+  const anime = RECIPES[$('#wfSelect').value]?.anime || /illustrious|pony|anime|wai|noob/.test(ckpt);
   try {
     let out = await ollamaOnce(model, [
       { role: 'system', content: imgMode === 'edit'
@@ -2615,7 +2959,7 @@ async function loadOutputDir() {
     const c = await api('/api/config');
     $('#outDir').value = c.output_dir; $('#outDir').dataset.def = c.default_output_dir;
     $('#outDirMsg').textContent = '';
-  } catch { $('#outDirMsg').textContent = 'Restart server.py to enable this setting.'; }
+  } catch { $('#outDirMsg').textContent = 'Lumi couldn\'t load this setting. Restart Lumi and try again.'; }
 }
 async function setOutputDir(path) {
   const msg = $('#outDirMsg');
@@ -2710,19 +3054,32 @@ async function showImageSettings(src, panel) {
     </div>`;
   panel.hidden = false; panel.classList.remove('loading');
 }
+const UNET_RECIPE = { flux_dev: FLUX_DEV, flux_schnell: FLUX_SCHNELL, kontext: KONTEXT, chroma: CHROMA, zimage: ZIMAGE, zimage_turbo: ZTURBO };   // as the server reads them
 function useImageSettings(i) {
   showView('image');
   if (i.mode === 'edit' && imgMode !== 'edit') setImgMode('edit');
   if (i.mode !== 'edit' && imgMode === 'edit') setImgMode('create');
   const m = i.models || {};
-  if (m.checkpoint) { $('#wfSelect').value = BUILTIN; $('#wfSelect').onchange(); if ([...$('#ckpt').options].some(o => o.value === m.checkpoint)) $('#ckpt').value = m.checkpoint; }
+  if (m.checkpoint) {   // stays on Pony or NoobAI when one of those is picked; SD 3.5 and Lumina 2 go to their own recipe
+    const own = { sd35: SD35, lumina2: LUMINA }[i.recipe];
+    if (own && $('#wfSelect').value !== own) { $('#wfSelect').value = own; $('#wfSelect').onchange(); }
+    else if (!own && (!isCkptWf($('#wfSelect').value) || RECIPES[$('#wfSelect').value].latent)) { $('#wfSelect').value = BUILTIN; $('#wfSelect').onchange(); }
+    if ([...$('#ckpt').options].some(o => o.value === m.checkpoint)) { $('#ckpt').value = m.checkpoint; $('#ckpt').dispatchEvent(new Event('change', { bubbles: true })); }
+  }
+  else if (UNET_RECIPE[i.recipe]) {   // FLUX.1 dev, schnell, Kontext, Chroma, Z-Image: that recipe and its files
+    if ($('#wfSelect').value !== UNET_RECIPE[i.recipe]) { $('#wfSelect').value = UNET_RECIPE[i.recipe]; $('#wfSelect').onchange(); }
+    for (const [sel, v] of [['#uUnet', m['image model']], ['#uClip1', m['text encoder']], ['#uClip2', m['text encoder 2']], ['#uVae', m.vae]])
+      if (v && [...$(sel).options].some(o => o.value === v)) $(sel).value = v;
+    $('#unetOpts').dispatchEvent(new Event('change'));
+  }
   else if (m['image model']) {
     if ($('#wfSelect').value !== QWEN) { $('#wfSelect').value = QWEN; $('#wfSelect').onchange(); }
     for (const [sel, v] of [['#qUnet', m['image model']], ['#qClip', m['text encoder']], ['#qVae', m.vae]])
       if (v && [...$(sel).options].some(o => o.value === v)) $(sel).value = v;
   }
-  if (i.prompt != null) $('#imgPrompt').value = i.prompt;
-  if (i.negative != null) $('#imgNeg').value = i.negative;
+  const noLead = t => t.replace(/^You are an assistant designed to [^<]*<Prompt Start>\s*/, '');   // Lumi adds Lumina's instruction itself
+  if (i.prompt != null) $('#imgPrompt').value = noLead(i.prompt);
+  if (i.negative != null) $('#imgNeg').value = noLead(i.negative);
   if (i.seed != null) $('#seed').value = i.seed;
   if (i.steps != null) $('#steps').value = i.steps;
   if (i.cfg != null) $('#cfg').value = i.cfg;
