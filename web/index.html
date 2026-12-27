@@ -147,13 +147,15 @@
               <div class="menu" role="menu" hidden>
                 <button id="rpRename" role="menuitem">Rename chat</button>
                 <button id="rpExport" role="menuitem" title="Download this chat as a Markdown file">Export as Markdown</button>
+                <button id="rpBg" role="menuitem" title="How clearly the picture shows and how solid the messages are">Chat background</button>
                 <button id="rpPeek" role="menuitem" title="Show exactly what the model reads before its next reply">Show what the model reads</button>
                 <hr>
                 <button id="rpDelChat" role="menuitem" class="danger">Delete chat…</button>
               </div>
             </div>
           </header>
-          <div id="rpMessages"></div>
+          <div class="rp-stage"><div id="rpMessages"></div></div>
+          <div id="rpBgPanel" class="rp-scene" hidden></div>
           <div id="rpScenePanel" class="rp-scene" hidden></div>
           <div id="rpComposer">
             <div id="rpOffline" class="svc-note" role="status" hidden></div>
@@ -175,6 +177,10 @@
             <button data-s="4"><b>4</b> Portrait</button>
           </div>
           <form id="rpForm" autocomplete="off" novalidate>
+            <div class="rp-fill" id="rpFill" hidden>
+              <button type="button" class="btn" id="rpFillBtn" data-asset="A033">Fill in the rest with AI</button>
+              <p class="field-hint flush" id="rpFillNote" role="status">Writes the long parts you left empty: backstory, speech, example dialogue, situation and greeting. You can edit them before saving.</p>
+            </div>
             <!-- A. Appearance -->
             <div class="rp-step" data-step="1">
               <h3 id="rpStep1Title">Appearance</h3>
@@ -182,10 +188,12 @@
               <div class="grid3">
                 <div><label for="rpName">Name</label><input id="rpName" class="input" data-f="look.name" maxlength="60" required placeholder="e.g. Mira Vance"></div>
                 <div><label for="rpAge">Age</label><input id="rpAge" class="input" data-f="look.age" maxlength="40" placeholder="e.g. 27, or ancient"></div>
-                <div><label for="rpGender">Gender and presentation</label><input id="rpGender" class="input" data-f="look.gender" maxlength="80" placeholder="e.g. woman, feminine"></div>
-                <div><label for="rpHair">Hair</label><input id="rpHair" class="input" data-f="look.hair" maxlength="160" placeholder="e.g. silver, shoulder length, loose waves"></div>
-                <div><label for="rpEyes">Eyes</label><input id="rpEyes" class="input" data-f="look.eyes" maxlength="80" placeholder="e.g. grey, sharp, tired"></div>
-                <div><label for="rpOutfit">Usual outfit</label><input id="rpOutfit" class="input" data-f="look.outfit" maxlength="160" placeholder="e.g. long dark coat over a knit sweater"></div>
+                <div data-pick="look.gender"></div>
+              </div>
+              <div class="grid3" data-pick="look.hair"></div>
+              <div class="grid3">
+                <div data-pick="look.eyes"></div>
+                <div data-pick="look.outfit"></div>
               </div>
               <label for="rpLookText">Other details <span class="muted">(optional)</span></label>
               <textarea id="rpLookText" class="input" rows="3" data-f="look.description" placeholder="Build, height, skin, scars, jewellery or the way they move."></textarea>
@@ -194,28 +202,33 @@
             <!-- B. Identity & personality -->
             <div class="rp-step" data-step="2" hidden>
               <h3>Personality</h3>
-              <p class="rp-lead">The character follows what you write here. More detail gives more consistent replies.</p>
+              <p class="rp-lead">The character follows what you choose and write here. All of it is optional.</p>
               <label for="rpTagline">In one sentence</label>
-              <input id="rpTagline" class="input" data-f="who.tagline" maxlength="160" placeholder="e.g. A retired thief who runs a bookshop and can't stop testing the locks.">
-              <label for="rpRelation">Relationship to you</label>
-              <input id="rpRelation" class="input" data-f="who.relationship" maxlength="160" list="rpRelationList" placeholder="Choose or type, e.g. old friend">
-              <datalist id="rpRelationList"><option value="Stranger"><option value="New acquaintance"><option value="Friend"><option value="Best friend"><option value="Rival"><option value="Partner in crime"><option value="Mentor"><option value="Student"><option value="Coworker"><option value="Roommate"><option value="Lover"><option value="Ex"><option value="Sworn enemy"><option value="Family"></datalist>
+              <textarea id="rpTagline" class="input one-line" rows="1" data-f="who.tagline" maxlength="160" placeholder="e.g. A retired thief who runs a bookshop and can't stop testing the locks."></textarea>
+              <div class="w-narrow" data-pick="who.relationship"></div>
+              <fieldset class="rp-choice">
+                <legend>Manner</legend>
+                <div class="grid3" id="rpSliders"></div>
+              </fieldset>
+              <fieldset class="rp-choice">
+                <legend>Traits</legend>
+                <div class="rp-chips" data-chips="who.traits"></div>
+              </fieldset>
+              <fieldset class="rp-choice">
+                <legend>Speaking style</legend>
+                <div class="rp-chips" data-chips="who.speechStyle"></div>
+              </fieldset>
               <div class="rp-label-row"><label for="rpBackstory">Background and backstory</label><button type="button" class="btn tiny" data-draft="who.backstory" data-asset="A033" title="Your chat model writes a first draft from what you filled in so far">Write with AI</button></div>
               <textarea id="rpBackstory" class="input" rows="8" data-f="who.backstory" placeholder="Two to six paragraphs work best: where they come from, what shaped them, what they're doing now."></textarea>
-              <fieldset class="rp-choice" aria-describedby="rpTraitHint">
-                <legend>Traits</legend>
-                <div class="rp-chips" id="rpTraits" data-f="who.traits"></div>
-                <p class="field-hint flush" id="rpTraitHint">Choose any that apply, then add your own below.</p>
-              </fieldset>
-              <label for="rpTraitsOwn">Other traits</label>
-              <input id="rpTraitsOwn" class="input" data-f="who.traitsOwn" maxlength="300" placeholder="e.g. hums when nervous, keeps every promise, terrible liar">
-              <div class="rp-label-row"><label for="rpSpeech">Speaking style</label><button type="button" class="btn tiny" data-draft="who.speech" data-asset="A033">Write with AI</button></div>
-              <textarea id="rpSpeech" class="input" rows="3" data-f="who.speech" placeholder="Formality, slang, accent, favourite words, catchphrases, verbal tics."></textarea>
-              <div class="rp-label-row"><label for="rpExamples">Example dialogue <span class="muted">(2 to 4 short exchanges)</span></label><button type="button" class="btn tiny" data-draft="who.examples" data-asset="A033">Write with AI</button></div>
-              <textarea id="rpExamples" class="input mono" rows="7" data-f="who.examples" placeholder="{{user}}: You're late again.&#10;{{char}}: *shrugs off her coat* Late is a matter of opinion."></textarea>
-              <p class="field-hint flush"><code>{{char}}</code> is the character, <code>{{user}}</code> is you. The model learns their voice from these lines.</p>
               <details class="rp-fold rp-form-fold">
                 <summary>More detail <span class="muted">(optional)</span></summary>
+                <label for="rpTraitsOwn">Other traits</label>
+                <textarea id="rpTraitsOwn" class="input one-line" rows="1" data-f="who.traitsOwn" maxlength="300" placeholder="e.g. hums when nervous, keeps every promise, terrible liar"></textarea>
+                <div class="rp-label-row"><label for="rpSpeech">More about how they talk</label><button type="button" class="btn tiny" data-draft="who.speech" data-asset="A033">Write with AI</button></div>
+                <textarea id="rpSpeech" class="input" rows="3" data-f="who.speech" placeholder="Accent, favourite words, catchphrases, verbal tics."></textarea>
+                <div class="rp-label-row"><label for="rpExamples">Example dialogue <span class="muted">(2 to 4 short exchanges)</span></label><button type="button" class="btn tiny" data-draft="who.examples" data-asset="A033">Write with AI</button></div>
+                <textarea id="rpExamples" class="input mono" rows="7" data-f="who.examples" placeholder="{{user}}: You're late again.&#10;{{char}}: *shrugs off her coat* Late is a matter of opinion."></textarea>
+                <p class="field-hint flush"><code>{{char}}</code> is the character, <code>{{user}}</code> is you. The model learns their voice from these lines.</p>
                 <label for="rpMotives">Motivations</label>
                 <textarea id="rpMotives" class="input" rows="2" data-f="who.motivations" placeholder="What drives them, and what they are after next"></textarea>
                 <label for="rpFears">Fears and secrets</label>
@@ -263,10 +276,8 @@
                   </div></fieldset>
               </div>
               <label for="rpStyleNotes">Other writing instructions <span class="muted">(optional)</span></label>
-              <input id="rpStyleNotes" class="input" data-f="setup.styleNotes" maxlength="300" placeholder="e.g. actions in italics, present tense, no narration of my character's thoughts">
+              <textarea id="rpStyleNotes" class="input one-line" rows="1" data-f="setup.styleNotes" maxlength="300" placeholder="e.g. actions in italics, present tense, no narration of my character's thoughts"></textarea>
               </details>
-              <label for="rpTags">Tags <span class="muted">(separate with commas)</span></label>
-              <input id="rpTags" class="input" data-f="setup.tags" maxlength="200" placeholder="e.g. fantasy, slow burn, mystery">
             </div>
 
             <!-- D. Portrait -->
@@ -880,6 +891,7 @@
 <script src="code.js"></script>
 <script src="similar.js"></script>
 <script src="train.js"></script>
+<script src="character-choices.js"></script>
 <script src="rp.js"></script>
 <script src="models.js"></script>
 <script src="setup.js"></script>

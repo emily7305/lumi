@@ -341,7 +341,7 @@ sync.init(DATA_DIR, STORE_DIR, store_write)
 
 # What a phone may save besides the shared lists and the settings. Everything else a page remembers (the open tab,
 # the open chat, the picture form) belongs to the device it is on, so a phone keeps it to itself.
-PHONE_KEYS = {"rpLumiPic", "rpLumiCreate", "rpLumiBg", "comfyHoldsGpu", "trDownloadOk", "recipeCkpt", "recipeFiles"}
+PHONE_KEYS = {"rpLumiPic", "rpLumiCreate", "rpLumiBg", "rpLumiBgLook", "comfyHoldsGpu", "trDownloadOk", "recipeCkpt", "recipeFiles"}
 
 
 def _fill_reply(m, r):

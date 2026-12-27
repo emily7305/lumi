@@ -1285,7 +1285,7 @@ cPrompt.addEventListener('keydown', e => {
     if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && cPrompt.value.trim() !== list[slashSel].name)) { e.preventDefault(); return pickSlash(list[slashSel].name); }
     if (e.key === 'Escape') return hideSlash();
   }
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  if (enterSends(e)) { e.preventDefault(); send(); }
 });
 $('#cSlash').onclick = e => { const r = e.target.closest('[data-n]'); if (r) pickSlash(r.dataset.n); };
 

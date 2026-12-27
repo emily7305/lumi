@@ -12,6 +12,9 @@ const niceModel = m => { const s = String(m || ''); const [base, tag] = s.split(
 const modelOption = m => `<option value="${esc(m)}" title="${esc(m)}">${esc(niceModel(m))}</option>`;
 /** A touch screen: putting the cursor in a box would throw the keyboard up over what you came to read. */
 const onTouch = () => matchMedia('(hover: none)').matches;
+/** Enter sends from a keyboard. On a phone, Return starts a new line and the Send button sends (Ctrl + Enter still works). */
+const enterSends = e => e.key === 'Enter' && !e.shiftKey && !e.isComposing
+  && (e.ctrlKey || e.metaKey || !matchMedia('(hover: none), (pointer: coarse)').matches);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -1589,7 +1592,7 @@ function autosize() {
 }
 promptEl.addEventListener('input', autosize);
 promptEl.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  if (enterSends(e)) { e.preventDefault(); send(); }
 });
 promptEl.addEventListener('paste', e => {
   const files = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith('image/'));
@@ -3160,6 +3163,35 @@ $('#saveSettings').onclick = () => {
   updateSettingsState();
   $('#settingsSaved').textContent = 'Saved'; setTimeout(() => { if ($('#settingsSaved').textContent === 'Saved') $('#settingsSaved').textContent = ''; }, 1500);
 };
+// ==== Character counts
+// A box with a limit (maxlength) shows how many characters are used while the cursor is in it: "24 / 160". The count
+// sits at the right of the box's label, or under the box when it has no visible label. New boxes need nothing extra.
+(() => {
+  const count = document.createElement('span'), says = document.createElement('div');
+  count.className = 'char-count'; count.setAttribute('aria-hidden', 'true');
+  says.className = 'sr-only'; says.setAttribute('role', 'status');
+  document.body.append(says);
+  let field = null;
+  const show = () => {
+    const n = field.value.length, max = field.maxLength, full = n >= max;
+    count.textContent = `${n.toLocaleString()} / ${max.toLocaleString()}`;
+    count.classList.toggle('full', full);
+    const say = full ? `Character limit reached: ${max}` : '';
+    if (says.textContent !== say) says.textContent = say;   // read out once, not on every key
+  };
+  const hide = () => { count.remove(); says.textContent = ''; field = null; };
+  document.addEventListener('focusin', e => {
+    const el = e.target;
+    if (!el.matches?.('input[maxlength], textarea[maxlength]')) return;
+    field = el;
+    const label = [...(el.labels || [])].find(l => !l.contains(el));
+    if (label && !label.classList.contains('sr-only')) label.append(count); else el.after(count);
+    show();
+  });
+  document.addEventListener('focusout', e => { if (e.target === field) hide(); });
+  document.addEventListener('input', e => { if (e.target === field) show(); });
+})();
+
 // ---- output folder (stored by server.py, since the server writes the files)
 async function loadOutputDir() {
   try {

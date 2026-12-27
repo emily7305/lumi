@@ -21,9 +21,7 @@ const LUMI_ID = 'lumi';
 const LUMI_PORTRAIT = 'assets/lumi-portrait.webp', LUMI_SQUARE = 'assets/lumi-portrait-square.webp';
 const post = (action, body = {}) => api('/api/rp/do', { json: { action, ...body } });
 const imgUrl = (pid, file, w) => `/api/rp/img/${encodeURIComponent(pid)}/${encodeURIComponent(file)}?t=${encodeURIComponent(STUDIO_TOKEN)}${w ? '&w=' + w : ''}`;
-const TRAITS = ['Warm', 'Playful', 'Gentle', 'Shy', 'Confident', 'Curious', 'Loyal', 'Witty', 'Sarcastic', 'Mysterious', 'Romantic',
-  'Serious', 'Calm', 'Cheerful', 'Kind', 'Protective', 'Brave', 'Stubborn', 'Proud', 'Blunt', 'Cold', 'Hot-headed', 'Mischievous',
-  'Cunning', 'Dreamy', 'Clumsy', 'Anxious', 'Patient', 'Reckless'];
+const CHOICES = window.CHARACTER_CHOICES;   // the lists in the character form: character-choices.js
 const KINDS = { relationship: 'Between you', plot: 'Ongoing story', character: 'About them', user: 'About you', world: 'Places and things' };
 const MSG_PAGE = 150;            // messages rendered at once; "Show earlier messages" adds more
 const AUTO_AFTER = 8;            // new messages before memory notes are updated in the background
@@ -174,6 +172,8 @@ async function savePersona(p) {
 
 // ==== What the model reads
 /** The character sheet: the character's own fields with labels, nothing else. Empty fields are left out. */
+/** The words for a slider's position (-2 to 2). The middle says nothing. */
+const sliderWord = (key, v) => ({ '-2': 0, '-1': 1, 1: 2, 2: 3 })[+v || 0] === undefined ? '' : CHOICES.sliders[key][{ '-2': 0, '-1': 1, 1: 2, 2: 3 }[+v]];
 function sheet(p, user = userName()) {
   const L = p.look || {}, W = p.who || {}, S = p.setup || {};
   const name = nameOf(p);
@@ -181,7 +181,8 @@ function sheet(p, user = userName()) {
   const line = (label, v) => v && String(v).trim() ? `${label}: ${f(v)}` : '';
   const block = (title, lines) => { const b = lines.filter(Boolean); return b.length ? `## ${title}\n${b.join('\n')}` : ''; };
   const hair = hairOf(L);
-  const traits = [...(W.traits || []), W.traitsOwn].filter(x => x && String(x).trim()).join(', ');
+  const manner = Object.keys(CHOICES.sliders).map(k => sliderWord(k, k.split('.').reduce((a, x) => a?.[x], p)));
+  const traits = [...manner, ...(W.traits || []), W.traitsOwn].filter(x => x && String(x).trim()).join(', ');
   const writing = [
     S.person === 'first' ? 'Point of view: first person' : S.person === 'third' ? 'Point of view: third person' : '',
     S.detail ? `Description: ${{ light: 'light, mostly dialogue', balanced: 'balanced', rich: 'rich, with senses, setting and inner thoughts' }[S.detail]}` : '',
@@ -194,7 +195,7 @@ function sheet(p, user = userName()) {
     block('Appearance', [line('Age', L.age), line('Gender', L.gender), line('Ancestry', L.ancestry), line('Body', L.body), line('Height', L.height),
       line('Hair', hair), line('Eyes', L.eyes), line('Skin', L.skin), line('Usual outfit', L.outfit), line('Distinctive features', L.marks), L.description ? f(L.description) : '']),
     block(`About ${name}`, [line('Occupation', W.occupation), line('Personality', traits), W.backstory?.trim() ? `Background:\n${f(W.backstory)}` : '']),
-    block(`How ${name} talks`, [W.speech?.trim() ? f(W.speech) : '']),
+    block(`How ${name} talks`, [line('Style', (W.speechStyle || []).join(', ')), W.speech?.trim() ? f(W.speech) : '']),
     block('Inner life', [line('Wants', W.motivations), line('Goals', W.goals), line('Fears and secrets', W.fears), line('Secrets', W.secrets), line('Likes and dislikes', W.likes), line('Dislikes', W.dislikes)]),
     block('Boundaries', [line('Preferences', W.preferences), line('Soft limits', W.softLimits), line('Hard limits', W.hardLimits)]),
     block(`${name} and ${user}`, [W.relationship?.trim() ? f(W.relationship) : '']),
@@ -326,6 +327,7 @@ $('#rpChatList').addEventListener('dblclick', e => { const row = e.target.closes
 // ==== View switching
 function setMode(mode, id) {
   if (!$('#rpScenePanel').hidden && (mode !== rp.view?.mode || id !== rp.view?.id)) closeScene();   // the scene panel belongs to one chat
+  if (mode !== rp.view?.mode || id !== rp.view?.id) closeBgPanel();
   rp.view = { mode, id }; LS.set('rpView', rp.view);
   $('#rpMain').dataset.mode = mode;
   $('#rpCharPage').hidden = mode !== 'char';
@@ -489,6 +491,7 @@ async function deleteChat(id) {
 }
 $('#rpWho').onclick = () => curChat() && openChar(curChat().personaId);
 $('#rpScene').onclick = () => { const c = curChat(); if (!c) return; $('#rpScenePanel').hidden ? openScene(c) : closeScene(); };
+$('#rpBg').onclick = () => openBgPanel();
 $('#rpRename').onclick = () => curChat() && renameChat(curChat().id);
 $('#rpDelChat').onclick = () => curChat() && deleteChat(curChat().id);
 $('#rpExport').onclick = () => {
@@ -673,7 +676,7 @@ function editMsg(c, m, row) {
 const promptEl = $('#rpPrompt');
 function autosizeRp() { promptEl.style.height = 'auto'; if (promptEl.scrollHeight) promptEl.style.height = Math.min(promptEl.scrollHeight + 2, 240) + 'px'; }   // + the border
 promptEl.addEventListener('input', autosizeRp);
-promptEl.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+promptEl.addEventListener('keydown', e => { if (enterSends(e)) { e.preventDefault(); send(); } });
 $('#rpSend').onclick = send;
 $('#rpStop').onclick = () => {
   if (abort) return abort.abort();
@@ -1017,22 +1020,25 @@ function defaultPicModel(p) {
 function portraitPrompt(p, wf, frame = 'portrait') {
   const L = p.look || {};
   const v = k => (L[k] || '').trim();
+  const details = v('description').replace(/\s*\n+\s*/g, ' ').replace(/[.;,\s]+$/, '');   // the Other details box
   if (wf === BUILTIN && animeCkpt()) {
-    const g = /\b(woman|girl|female|feminine|lady)\b/i.test(v('gender')) ? '1girl' : /\b(man|boy|male|masculine|guy)\b/i.test(v('gender')) ? '1boy' : '';
-    const hairTags = hairOf(L).split(/\s*,\s*/).filter(Boolean).map(x => /\bhair\b/i.test(x) ? x : `${x} hair`);
+    const g = /\b(woman|girl|female|feminine|lady)\b/i.test(v('gender')) ? '1girl' : /\b(man|boy|male|masculine|guy)\b/i.test(v('gender')) ? '1boy' : /\b(non-?binary|androgynous)\b/i.test(v('gender')) ? '1other, androgynous' : '';
+    const hairTags = hairOf(L).split(/\s*,\s*/).filter(Boolean).map(x => /\b(hair|ponytail|twintails|braids?|bun|bald)\b/i.test(x) ? x : `${x} hair`);
     return ['masterpiece', 'best quality', g, 'solo', ...hairTags,
-      v('eyes') && `${v('eyes')} eyes`, v('outfit'),
+      v('eyes') && `${v('eyes')} eyes`, v('outfit'), details.replace(/\s*[.;]\s+/g, ', '),
       { portrait: 'portrait, upper body', half: 'cowboy shot', full: 'full body, standing' }[frame], 'looking at viewer', 'simple background'].filter(Boolean).join(', ');
   }
   // short on purpose: who, hair, eyes and outfit. Pose, place and mood are yours to add.
   const numAge = /^\d+$/.test(v('age'));
-  const who = `${numAge ? `${v('age')}-year-old ` : ''}${v('gender') || 'person'}`;
+  const sex = v('gender'), noun = /^(female|male|non-?binary|androgynous)$/i.test(sex) ? `${sex} person` : sex || 'person';
+  const who = `${numAge ? `${v('age')}-year-old ` : ''}${noun}`;
   const shot = { portrait: 'a head-and-shoulders portrait', half: 'a half-body portrait', full: 'a full-body picture' }[frame];
   const lead = L.style === 'anime' ? `An anime illustration, ${shot}` : L.style === 'other' && v('styleOther') ? `${v('styleOther')}, ${shot}` : shot.replace(/^./, ch => ch.toUpperCase());
   const s = [`${lead} of ${/^[aeiou]/i.test(who) ? 'an' : 'a'} ${who}.`];
   if (hairOf(L)) s.push(`Hair: ${hairOf(L)}.`);
   if (v('eyes')) s.push(`Eyes: ${v('eyes')}.`);
   if (v('outfit')) s.push(`Wearing ${v('outfit')}.`);
+  if (details) s.push(`${details}.`);
   s.push('Soft light, simple background.');
   return s.join(' ').replace(/\.\./g, '.');
 }
@@ -1473,6 +1479,7 @@ let sceneDraw = null;   // { chatId, msgId } while a scene picture is drawing; r
 const SCENE_SCHEMA = { type: 'object', properties: { prompt: { type: 'string' }, shape: { type: 'string', enum: ['tall', 'square', 'wide'] } }, required: ['prompt', 'shape'] };
 function openScene(c, again = null) {
   const host = $('#rpScenePanel'), p = persona(c.personaId); if (!p) return;
+  closeBgPanel();
   host.innerHTML = createPanelHtml(p, 'chat', again);
   host.hidden = false;
   $('#rpScene').setAttribute('aria-expanded', 'true');
@@ -1554,7 +1561,69 @@ function applyChatBg() {
   const view = $('#rpChatView'), c = curChat(), p = c && persona(c.personaId), f = chatBgOf(p);
   view.classList.toggle('has-bg', !!f);
   if (f) view.style.setProperty('--rp-bg', `url("${imgUrl(p.id, f)}")`); else view.style.removeProperty('--rp-bg');
+  showBgLook(f ? bgLookOf(p) : BG_LOOK);
 }
+// Two settings kept per character, both in percent: how clearly the picture shows through the page colour, and how
+// solid the backing of each message is.
+const BG_LOOK = { show: 12, bubble: 100 };
+let bgDrag = null;   // the sliders' positions while one is being moved, before they are saved
+function bgLookOf(p) {
+  const saved = bgDrag || (p.id === LUMI_ID ? LS.get('rpLumiBgLook', null) : p.chatBgLook) || {};
+  const pct = k => Number.isFinite(saved[k]) ? Math.min(100, Math.max(0, saved[k])) : BG_LOOK[k];
+  return { show: pct('show'), bubble: pct('bubble') };
+}
+function showBgLook({ show, bubble }) {
+  const view = $('#rpChatView');
+  view.style.setProperty('--rp-sheet', `${100 - show}%`);
+  view.style.setProperty('--rp-bubble', `${bubble}%`);
+  view.classList.toggle('bg-clear', show * (100 - bubble) > 3000);   // more than 30% of the picture comes through behind the words
+}
+async function saveBgLook(p, look) {
+  bgDrag = null;
+  if (p.id === LUMI_ID) LS.set('rpLumiBgLook', look);
+  else {
+    const rec = rp.stored.get(p.id); if (!rec) return;
+    rec.chatBgLook = look;
+    try { await savePersona(rec); } catch (e) { return toastError("Couldn't save the background settings", e); }
+  }
+  applyChatBg();
+}
+function openBgPanel() {
+  const c = curChat(), p = c && persona(c.personaId), host = $('#rpBgPanel'); if (!p) return;
+  closeScene();
+  const name = esc(nameOf(p)), has = !!chatBgOf(p), look = bgLookOf(p);
+  const slider = (key, label) => `<div class="rp-slider">
+      <div class="rp-slider-top"><label for="rpBg-${key}">${label}</label><span class="muted" aria-hidden="true"></span></div>
+      <input type="range" id="rpBg-${key}" data-bgk="${key}" min="0" max="100" step="1" value="${look[key]}" aria-describedby="rpBgNote"></div>`;
+  host.innerHTML = `<div class="rp-bgset-panel">
+    <div class="rp-create-head"><h3>Chat background</h3><button type="button" class="btn ghost tiny" data-bgp="close" data-asset="A013">Close</button></div>
+    ${has ? `${slider('show', 'Picture visibility')}${slider('bubble', 'Bubble opacity')}
+    <p class="field-hint flush" id="rpBgNote">Used in every chat with ${name}. If the words get hard to read, raise the bubble opacity.</p>
+    <div class="rp-pic-acts"><button type="button" class="btn" data-bgp="default">Use the defaults</button><button type="button" class="btn ghost" data-bgp="remove">Remove background</button></div>`
+    : `<p class="field-hint flush">Chats with ${name} have no background. Open ${name}'s page, find a Wide picture under Pictures and choose "Use as chat background".</p>
+    <div class="rp-pic-acts"><button type="button" class="btn" data-bgp="page">Open ${name}'s page</button></div>`}
+  </div>`;
+  host.hidden = false;
+  if (has) bgPanelSays();
+  host.querySelector('input, [data-bgp="page"]').focus();
+}
+function closeBgPanel() { const host = $('#rpBgPanel'); host.hidden = true; host.innerHTML = ''; bgDrag = null; }
+const bgPanelLook = () => Object.fromEntries($$('#rpBgPanel [data-bgk]').map(el => [el.dataset.bgk, +el.value]));
+function bgPanelSays() {
+  for (const el of $$('#rpBgPanel [data-bgk]')) { el.setAttribute('aria-valuetext', `${el.value}%`); el.closest('.rp-slider').querySelector('.muted').textContent = `${el.value}%`; }
+}
+$('#rpBgPanel').addEventListener('input', () => { bgDrag = bgPanelLook(); bgPanelSays(); showBgLook(bgDrag); });
+$('#rpBgPanel').addEventListener('change', () => { const c = curChat(); if (c) saveBgLook(persona(c.personaId), bgPanelLook()); });
+$('#rpBgPanel').addEventListener('click', e => {
+  const act = e.target.closest('[data-bgp]')?.dataset.bgp, c = curChat(), p = c && persona(c.personaId); if (!act || !p) return;
+  if (act === 'page') return openChar(p.id);
+  if (act === 'default') {
+    for (const el of $$('#rpBgPanel [data-bgk]')) el.value = BG_LOOK[el.dataset.bgk];
+    bgPanelSays(); return saveBgLook(p, { ...BG_LOOK });
+  }
+  closeBgPanel(); $('#rpChatView .menu-btn').focus();
+  if (act === 'remove') setChatBg(p, '');
+});
 async function setChatBg(p, file) {
   if (file) {
     let ratio = 0;
@@ -1592,12 +1661,94 @@ function picMsgHtml(c, m, i, p) {
 let wiz = null;   // { persona, isNew, step, snap }
 const getPath = (o, path) => path.split('.').reduce((a, k) => a?.[k], o);
 const setPath = (o, path, v) => { const ks = path.split('.'); let a = o; for (const k of ks.slice(0, -1)) a = a[k] ??= {}; a[ks.at(-1)] = v; };
-$('#rpTraits').innerHTML = TRAITS.map(t => `<button type="button" class="rp-chip" data-t="${esc(t)}" aria-pressed="false">${esc(t)}</button>`).join('');
-$('#rpTraits').addEventListener('click', e => {
-  const b = e.target.closest('.rp-chip'); if (!b) return;
-  b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
+// ---- choices: lists, buttons and sliders, drawn from character-choices.js. A list saves plain text, like a box you type in.
+const OWN = '__own';
+const words2 = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
+for (const box of $$('#rpForm [data-pick]')) {
+  const groups = Object.entries(CHOICES.lists[box.dataset.pick]), id = 'pk' + box.dataset.pick.replace('.', '-');
+  const lists = groups.map(([label, list], i) => `<label for="${id}${i}">${esc(label)}</label><select id="${id}${i}" class="input"><option value="">Not set</option>${
+    list.map(o => `<option value="${esc(o)}">${esc(o[0].toUpperCase() + o.slice(1))}</option>`).join('')}<option value="${OWN}">Your own words…</option></select>`);
+  const own = groups.map(([label]) => `<div class="rp-own" hidden><textarea class="input one-line" rows="1" maxlength="160" aria-label="${esc(label)}, in your own words" placeholder="In your own words"></textarea></div>`);
+  box.innerHTML = groups.length > 1 ? lists.map((x, i) => `<div>${x}${own[i]}</div>`).join('') : lists[0] + own[0];
+}
+// Every list has its own box, which shows while "Your own words" is chosen in that list.
+const pickParts = box => { const texts = $$('.rp-own textarea', box); return $$('select', box).map((sel, i) => ({ sel, text: texts[i], own: texts[i].parentElement })); };
+const pickValues = box => pickParts(box).map(({ sel, text }) => sel.value === OWN ? text.value.trim() : sel.value);
+const joinPicks = values => values.filter(Boolean).join(', ');
+/** Whether a saved word is this choice, also under an older name (sameAs in character-choices.js). */
+const isWord = (x, choice) => { const a = x.toLowerCase(), b = choice.toLowerCase(); return a === b || CHOICES.sameAs?.[a] === b; };
+/** Which part of a saved text belongs to which list. Used for text saved before each list had its own box. */
+function splitPick(sels, value) {
+  const whole = String(value || '').trim(), out = sels.map(() => '');
+  const choice = (s, x) => [...s.options].find(o => o.value && o.value !== OWN && isWord(x, o.value))?.value || '';
+  if (sels.length === 1) return [choice(sels[0], whole) || whole];
+  const words = words2(whole), at = words.map(x => {
+    const i = sels.findIndex((s, k) => !out[k] && choice(s, x));
+    if (i >= 0) out[i] = choice(sels[i], x);
+    return i;
+  });
+  if (at.every(i => i < 0)) { out[0] = whole; return out; }
+  let last = -1;   // other words go to the next list that is still empty, in the order they were written
+  words.forEach((x, k) => {
+    if (at[k] >= 0) { last = at[k]; return; }
+    let i = out.findIndex((v, n) => n > last && !v);
+    if (i < 0) i = out.findIndex(v => !v);
+    if (i < 0) i = last < 0 ? 0 : last;
+    out[i] = out[i] ? `${out[i]}, ${x}` : x; last = i;
+  });
+  return out;
+}
+function setPick(box, value, saved) {
+  const parts = pickParts(box);
+  const values = saved?.length === parts.length && joinPicks(saved) === value ? saved : splitPick(parts.map(x => x.sel), value);
+  parts.forEach(({ sel, text, own }, i) => {
+    const v = values[i], known = [...sel.options].some(o => o.value === v && v !== OWN);
+    sel.value = known ? v : OWN; text.value = known ? '' : v; own.hidden = known;
+  });
+  box.dataset.was = value || ''; delete box.dataset.changed;
+}
+function readPick(box) {
+  return box.dataset.changed ? joinPicks(pickValues(box)) : box.dataset.was || '';   // not touched: exactly the text it had
+}
+$('#rpForm').addEventListener('change', e => {
+  const box = e.target.matches('select') && e.target.closest('[data-pick]'); if (!box) return;
+  const { sel, text, own } = pickParts(box).find(x => x.sel === e.target);
+  box.dataset.changed = 1;
+  own.hidden = sel.value !== OWN;   // the words stay in the box, in case the list is set back
+  if (!own.hidden) text.focus();
+});
+$('#rpForm').addEventListener('input', e => { const box = e.target.closest('.rp-own')?.closest('[data-pick]'); if (box) box.dataset.changed = 1; });
+// Boxes for one line of text wrap when it is long, but take no line breaks of their own.
+$('#rpForm').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.target.matches('.one-line')) e.preventDefault(); });
+$('#rpForm').addEventListener('input', e => {
+  const el = e.target; if (!el.matches('.one-line') || !/[\r\n]/.test(el.value)) return;
+  const at = el.selectionStart; el.value = el.value.replace(/\r?\n/g, ' '); el.setSelectionRange(at, at);
+}, true);
+
+/** The buttons of one group. Words that are no longer in the list stay as buttons for a character who has them. */
+function setChips(box, on = []) {
+  const list = CHOICES.buttons[box.dataset.chips];
+  box.innerHTML = [...list, ...on.filter(t => !list.includes(t))].map(t =>
+    `<button type="button" class="rp-chip" data-t="${esc(t)}" aria-pressed="${on.includes(t)}">${esc(t)}</button>`).join('');
+}
+$('#rpForm').addEventListener('click', e => {
+  const b = e.target.closest('[data-chips] .rp-chip'); if (!b) return;
+  const on = b.getAttribute('aria-pressed') !== 'true';
+  b.setAttribute('aria-pressed', String(on));
+  if (on) for (const pair of CHOICES.opposites) if (pair.includes(b.dataset.t))
+    for (const x of $$('.rp-chip', b.parentElement)) if (x !== b && pair.includes(x.dataset.t)) x.setAttribute('aria-pressed', 'false');
   formChanged();
 });
+
+const cap = s => s[0].toUpperCase() + s.slice(1);
+$('#rpSliders').innerHTML = Object.entries(CHOICES.sliders).map(([key, w], i) => `<div class="rp-slider">
+  <div class="rp-slider-top"><label for="rpSl${i}">${esc(cap(w[1]))} to ${esc(w[2])}</label><span class="muted" aria-hidden="true"></span></div>
+  <input type="range" id="rpSl${i}" data-slider="${esc(key)}" min="-2" max="2" step="1" value="0"></div>`).join('');
+function sliderSays(el) {
+  const say = cap(sliderWord(el.dataset.slider, el.value) || 'no preference');
+  $('.muted', el.parentElement).textContent = say; el.setAttribute('aria-valuetext', say);
+}
+$('#rpSliders').addEventListener('input', e => sliderSays(e.target));
 /** Characters made before the shorter form keep their old fields until edited: fold them into the merged ones, so nothing is lost or said twice. */
 function upgradeFields(p) {
   const L = p.look ||= {}, W = p.who ||= {};
@@ -1621,20 +1772,25 @@ function formToPersona(p) {
   for (const el of $$('#rpForm [data-f]')) {
     const f = el.dataset.f;
     if (el.matches('fieldset')) { const r = el.querySelector('input:checked'); setPath(p, f, r ? r.value : ''); }
-    else if (el.id === 'rpTraits') setPath(p, f, $$('.rp-chip[aria-pressed="true"]', el).map(b => b.dataset.t));
-    else if (f === 'setup.tags') setPath(p, f, el.value.split(',').map(s => s.trim()).filter(Boolean));
     else setPath(p, f, el.value.trim());
   }
+  for (const el of $$('#rpForm [data-pick]')) {
+    setPath(p, el.dataset.pick, readPick(el));
+    if (el.dataset.changed && $$('select', el).length > 1) (p.picks ||= {})[el.dataset.pick] = pickValues(el);   // which list each part came from
+  }
+  for (const el of $$('#rpForm [data-chips]')) setPath(p, el.dataset.chips, $$('.rp-chip[aria-pressed="true"]', el).map(b => b.dataset.t));
+  for (const el of $$('#rpForm [data-slider]')) setPath(p, el.dataset.slider, +el.value);
   return p;
 }
 function personaToForm(p) {
   for (const el of $$('#rpForm [data-f]')) {
     const f = el.dataset.f, v = getPath(p, f);
     if (el.matches('fieldset')) $$('input', el).forEach(r => { r.checked = r.value === (v ?? ''); });
-    else if (el.id === 'rpTraits') { const on = new Set(v || []); $$('.rp-chip', el).forEach(b => b.setAttribute('aria-pressed', String(on.has(b.dataset.t)))); }
-    else if (f === 'setup.tags') el.value = (v || []).join(', ');
     else el.value = v || '';
   }
+  for (const el of $$('#rpForm [data-pick]')) setPick(el, getPath(p, el.dataset.pick), p.picks?.[el.dataset.pick]);
+  for (const el of $$('#rpForm [data-chips]')) setChips(el, getPath(p, el.dataset.chips) || []);
+  for (const el of $$('#rpForm [data-slider]')) { el.value = getPath(p, el.dataset.slider) || 0; sliderSays(el); }
   $$('#rpForm .field-err').forEach(x => x.remove());
   $$('#rpForm [aria-invalid]').forEach(x => x.removeAttribute('aria-invalid'));
   // an optional fold starts open when something is already written in it, so nothing filled in is hidden
@@ -1677,6 +1833,7 @@ function goStep(n) {
     b.title = locked ? 'Save the character first (step 3)' : '';
   });
   $('#rpBack').hidden = n === 1;
+  $('#rpFill').hidden = n === 1 || n === 4;
   $('#rpNext').textContent = n === 4 ? 'Done' : n === 3 ? (wiz.isNew ? 'Save and add a portrait' : 'Save and go to the portrait') : STEP_NEXT[n];
   if (n === 4) renderPics($('#rpWizPics'), wiz.persona);
   $('#rpWizard').scrollIntoView?.({ block: 'start' });
@@ -1731,11 +1888,13 @@ async function leaveWizard() {
   if (!wiz || rp.view.mode !== 'edit') { wiz = null; return true; }
   const dirty = snapOf() !== wiz.snap;
   if (dirty && !wiz.isNew && !await askConfirm('Your latest changes to this character are not saved yet.', { title: 'Leave without saving?', ok: 'Leave', cancel: 'Keep editing' })) return false;
+  filling?.abort();
   if (wiz.isNew && dirty) toast('Your new character is kept as a draft. Press New to continue it.');
   wiz = null;
   return true;
 }
 // Draft a field with the chat model, from everything filled in so far.
+const DRAFT_NAME = { 'who.backstory': 'backstory', 'who.speech': 'speaking style', 'who.examples': 'example dialogue', 'setup.scenario': 'starting situation', 'setup.greeting': 'greeting' };
 const DRAFT_ASK = {
   'who.backstory': 'Write a background and backstory for this character in 3 to 4 paragraphs of plain prose, consistent with every detail given. Write it in the third person, about the character by name; the point of view in the sheet is for their replies, not for this. No headings, no lists.',
   'who.speech': 'Describe in 2 to 4 sentences how this character talks: formality, vocabulary, slang, rhythm, catchphrases and verbal tics. Write a description, not dialogue.',
@@ -1743,29 +1902,66 @@ const DRAFT_ASK = {
   'setup.scenario': 'Write a starting situation for a roleplay with this character in 2 or 3 sentences: place, time and what is happening as {{user}} arrives. Write {{user}} literally for the user. Output only the situation.',
   'setup.greeting': 'Write the first message this character sends to open a roleplay, in their own voice: 1 to 3 short paragraphs, actions in *asterisks*, following the starting situation if there is one. Write {{user}} literally for the user. Output only the message.',
 };
+/** Writes one part from everything filled in so far, and returns the text. */
+async function draftOf(field, model, signal) {
+  const p = formToPersona(structuredClone(wiz.persona));
+  setPath(p, field, '');
+  let out = await ollamaOnce(model, [
+    { role: 'system', content: 'You help a person write a character for their own roleplay stories. ' + DRAFT_ASK[field] },
+    { role: 'user', content: `CHARACTER SO FAR:\n\n${sheet(p, '{{user}}').replace(/^You are .*\n*/, '')}${p.setup?.scenario ? `\n\nStarting situation: ${p.setup.scenario}` : ''}` },
+  ], { maxTokens: 1200, temperature: 0.85, signal, heldOk: false });
+  out = splitThink(out).rest.trim().replace(/^["']|["']$/g, '');
+  if (!out) throw new Error('The model wrote nothing. Try again.');
+  return out.replace(new RegExp(`\\b${nameOf(p).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`, 'g'), '{{char}}:');
+}
+function draftModel() {
+  const model = settings.enhanceModel || $('#chatModel').value;
+  if (!model) { toastError(null, 'No chat model is available to write a draft. Is Ollama running?'); return ''; }
+  if (!$('#rpName').value.trim()) { goStep(1); fieldError($('#rpName'), 'Name your character first, so the draft knows who it is about.'); return ''; }
+  return model;
+}
+const draftBox = field => $(`#rpForm [data-f="${field}"]`);
 $('#rpForm').addEventListener('click', async e => {
   const b = e.target.closest('[data-draft]'); if (!b) return;
-  const field = b.dataset.draft, el = $(`#rpForm [data-f="${field}"]`);
-  const model = settings.enhanceModel || $('#chatModel').value;
-  if (!model) return toastError(null, 'No chat model is available to write a draft. Is Ollama running?');
-  if (!$('#rpName').value.trim()) return fieldError($('#rpName'), 'Name your character first, so the draft knows who it is about.');
-  const p = formToPersona(structuredClone(wiz.persona));
-  setPath(p, field, field === 'setup.tags' ? [] : '');
-  const old = el.value;
+  const field = b.dataset.draft, el = draftBox(field), model = draftModel(); if (!model) return;
+  const old = el.value, at = wiz;
   b.disabled = true; const label = b.textContent; setLabel(b, 'Writing…');
   try {
-    let out = await ollamaOnce(model, [
-      { role: 'system', content: 'You help a person write a character for their own roleplay stories. ' + DRAFT_ASK[field] },
-      { role: 'user', content: `CHARACTER SO FAR:\n\n${sheet(p, '{{user}}').replace(/^You are .*\n*/, '')}${p.setup?.scenario ? `\n\nStarting situation: ${p.setup.scenario}` : ''}` },
-    ], { maxTokens: 1200, temperature: 0.85 });
-    out = splitThink(out).rest.trim().replace(/^["']|["']$/g, '');
-    if (!out) throw new Error('The model wrote nothing. Try again.');
-    out = out.replace(new RegExp(`\\b${nameOf(p).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`, 'g'), '{{char}}:');
+    const out = await draftOf(field, model);
+    if (wiz !== at) return;   // the form was closed, or shows someone else now
     el.value = out; formChanged();
     if (old.trim()) toast('Replaced the text with a new draft.', { action: { label: 'Undo', fn: () => { el.value = old; formChanged(); } } });
   } catch (err) { toastError("Couldn't write the draft", err); }
   finally { b.disabled = false; setLabel(b, label); }
 });
+// Fill in the rest: every long part that is still empty, one after the other, so each one can build on the last.
+let filling = null;   // AbortController while it writes
+$('#rpFillBtn').onclick = async () => {
+  if (filling) return filling.abort();
+  const model = draftModel(); if (!model) return;
+  const todo = Object.keys(DRAFT_ASK).filter(f => !draftBox(f).value.trim()), note = $('#rpFillNote'), rest = note.dataset.rest ||= note.textContent;
+  if (!todo.length) return toast('Every long part already has text. Clear one to have it written again.');
+  const at = wiz, stop = filling = new AbortController(), wrote = [];
+  $$('#rpForm [data-draft]').forEach(b => { b.disabled = true; });
+  setLabel($('#rpFillBtn'), 'Stop writing');
+  try {
+    for (const [i, field] of todo.entries()) {
+      note.textContent = `Writing the ${DRAFT_NAME[field]} (${i + 1} of ${todo.length})…`;
+      const out = await draftOf(field, model, stop.signal);
+      if (wiz !== at || stop.signal.aborted) break;
+      const el = draftBox(field);
+      if (el.value.trim()) continue;   // you wrote it yourself in the meantime
+      el.value = out; wrote.push([el, out]); formChanged();
+      const fold = el.closest('details'); if (fold) fold.open = true;
+    }
+  } catch (err) { if (wiz === at && !stop.signal.aborted) toastError("Couldn't write the rest", err); }
+  finally {
+    filling = null; note.textContent = rest; setLabel($('#rpFillBtn'), 'Fill in the rest with AI');
+    $$('#rpForm [data-draft]').forEach(b => { b.disabled = false; });
+  }
+  if (wrote.length && wiz === at) toast(`Wrote ${wrote.length} part${wrote.length === 1 ? '' : 's'}. Check them before you save.`, { kind: 'ok',
+    action: { label: 'Undo', fn: () => { if (wiz !== at) return; for (const [el, out] of wrote) if (el.value === out) el.value = ''; formChanged(); } } });
+};
 
 // ==== Changes from another device (live.js asks the server)
 window.rpRemote = async (chats, people) => {

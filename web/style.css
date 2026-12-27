@@ -262,6 +262,11 @@ a.btn { color: var(--c-text); text-decoration: none; }
 
 /* hint: small muted help under a field */
 .field-hint, .set-hint { font-size: var(--fs-1); line-height: var(--lh-meta); color: var(--c-text-muted); }
+/* characters used out of the limit, shown while the cursor is in the box */
+.char-count { float: right; margin-left: var(--sp-2); font-size: var(--fs-1); line-height: inherit; color: var(--c-text-muted); font-variant-numeric: tabular-nums; }
+.char-count.full { color: var(--c-wait); font-weight: var(--fw-strong); }
+:is(input, textarea) + .char-count { float: none; display: block; margin: var(--sp-1) 0 0; text-align: right; }
+.get-search .char-count { flex: none; margin: 0; align-self: center; }
 
 /* well: sunken monospace box for code output, diffs, file previews and logs */
 .tool pre.out, .diff, .fileview pre, .tr-log { background: var(--c-sunken); font: var(--fs-1)/var(--lh-meta) var(--font-mono); }
@@ -1370,6 +1375,20 @@ body:has(#view-settings.active) #toasts > :not(:nth-last-child(-n+2)) { display:
   cursor: pointer; font: inherit; font-size: var(--fs-2); transition: border-color var(--t-color), background var(--t-color), color var(--t-color); }
 .rp-chip:hover { border-color: var(--c-edge); color: var(--c-text); }
 .rp-chip[aria-pressed="true"] { border-color: var(--c-you); background: var(--c-you-soft); color: var(--c-text); }
+.rp-step > .rp-choice { margin-top: var(--sp-4); }
+.rp-own { margin-top: var(--sp-2); }   /* under the list it belongs to */
+/* The form's text boxes grow with what is written, or with their example text, so nothing is cut off. They start at
+   their usual number of rows and can still be dragged taller. */
+#rpForm textarea.input { field-sizing: content; min-height: max(var(--control-h), calc(var(--rows, 1) * 1lh + 2 * var(--sp-2) + 2px)); }
+#rpForm textarea[rows="2"] { --rows: 2; }
+#rpForm textarea[rows="3"] { --rows: 3; }
+#rpForm textarea[rows="5"] { --rows: 5; }
+#rpForm textarea[rows="7"] { --rows: 7; }
+#rpForm textarea[rows="8"] { --rows: 8; }
+.rp-slider-top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); margin-top: var(--sp-2); font-size: var(--fs-2); }
+.rp-step .rp-slider-top label { margin: 0; }
+.rp-slider input[type=range] { display: block; width: 100%; min-height: var(--hit-min); margin: 0; }
+.rp-fill { margin: 0 0 var(--sp-4); padding-bottom: var(--sp-4); border-bottom: 1px solid var(--c-line); }
 .rp-form-fold { margin-top: var(--sp-5); }   /* optional parts of the character form, closed until wanted */
 /* Create a picture (character page and chat) */
 .rp-create { margin-top: var(--sp-5); max-width: 860px; }
@@ -1381,7 +1400,7 @@ body:has(#view-settings.active) #toasts > :not(:nth-last-child(-n+2)) { display:
 .rp-scene { flex-shrink: 0; max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-3) var(--sp-5); background: var(--c-surface-1); border-top: 1px solid var(--c-line); }
 .rp-scene .rp-create { margin: 0 auto; }
 /* a picture in the chat: no avatar, lined up with the messages */
-.rp-av-gap { width: 32px; flex-shrink: 0; }
+.rp-av-gap { width: 40px; flex-shrink: 0; }   /* same width as .msg .avatar.rp-av */
 .rp-picmsg .who { color: var(--c-text-muted); }
 .rp-msg-pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--sp-2); max-width: 520px; }
 .rp-msg-pics:has(> img:only-child) { grid-template-columns: minmax(0, 1fr); max-width: 360px; }
@@ -1399,15 +1418,39 @@ textarea.mono { font-family: var(--font-mono); font-size: var(--fs-2); }
   background: none; color: var(--c-ai); font: var(--fw-head) var(--fs-3)/1 var(--font-display); cursor: pointer; }
 .rp-who > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rp-who:hover { background: var(--c-surface-2); }
+.rp-chat .rp-who { flex: none; max-width: 240px; }   /* the model list and the meter give way before the name does */
+@media (max-width: 1280px) {
+  .rp-chat .rp-who { flex: 0 1 auto; }
+  .rp-chat #rpModel { flex: 1 1 0; min-width: 62px; }
+  .rp-chat .ctx-meter { display: none; }   /* no room beside the name; the Memory panel says what the model reads */
+}
+@media (max-width: 1000px) {
+  .rp-chat .rp-who .rp-thumb { display: none; }   /* the portrait is beside every message; the name needs the room */
+  #rpScene { --icon-size: 16px; flex: none; min-width: var(--touch); padding-inline: var(--sp-2); font-size: 0; gap: 0; }   /* icon only, so the name fits */
+}
 #rpModel { max-width: 220px; min-width: 0; }
 .rp-chat .ctx-meter { min-width: 0; }
+.rp-chat .ctx-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* one line, so it never makes the bar taller */
 #rpCtxFill { height: 100%; width: 0; background: var(--c-edge); transition: width var(--t-bar); }
 #rpMemToggle[aria-expanded="true"] { border-color: var(--c-you); color: var(--c-you); }
 #rpMessages { flex: 1; overflow-y: auto; padding: var(--sp-5) 0; overflow-anchor: none; }
-/* chat background: the picture fills the message area and stays put while the messages scroll; the reading column
-   keeps a near-solid page colour behind the words, so the picture shows mostly beside it (flat colour, no blur) */
-.rp-chat.has-bg #rpMessages { background: var(--rp-bg) center / cover no-repeat var(--c-page); }
-.rp-chat.has-bg #rpMessages > * { background-color: color-mix(in srgb, var(--c-page) 88%, transparent); }
+/* chat background: the picture fills the stage and stays put while the messages scroll over it. One flat sheet of
+   page colour lies behind the reading column, from top to bottom; each message has its own backing. The Chat background panel sets how solid both are */
+.rp-stage { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.rp-chat.has-bg .rp-stage { background: var(--rp-bg) center / cover no-repeat var(--c-page); }
+.rp-chat.has-bg .rp-stage::before { content: ""; position: absolute; inset: 0; max-width: 860px; background-color: color-mix(in srgb, var(--c-page) var(--rp-sheet, 88%), transparent); }
+.rp-chat.has-bg #rpMessages { position: relative; min-height: 0; }
+.rp-chat.has-bg .msg.assistant:not(.flash) .body { background-color: color-mix(in srgb, var(--c-page) var(--rp-bubble, 100%), transparent); border-radius: 0 var(--r-3) var(--r-3) 0; padding: var(--sp-2) var(--sp-3); }
+.rp-chat.has-bg .msg.user:not(.flash) .body { background-color: color-mix(in srgb, var(--c-you-soft) var(--rp-bubble, 100%), transparent); }
+.rp-chat.has-bg #rpMessages > :is(.rp-window, .empty, .rp-earlier) { background-color: color-mix(in srgb, var(--c-page) var(--rp-bubble, 100%), transparent); }
+.rp-chat.bg-clear #rpMessages { --c-text-muted: var(--c-text); }   /* little left behind the words: the quiet text needs full strength to stay readable */
+.rp-bgset-panel { max-width: 460px; }
+.rp-scene .rp-bgset-panel { margin: 0; }
+@media (min-width: 1200px) {
+  .rp-chat.has-bg .rp-stage::before { max-width: var(--col-read); margin-inline: auto; }
+  #rpBgPanel { scrollbar-gutter: auto; }   /* its left edge lines up with the message box */
+  .rp-scene .rp-bgset-panel { margin-inline: max(0px, (100% - var(--col-read)) / 2 + var(--sp-5)); }
+}
 #rpComposer { padding: var(--sp-3) var(--sp-5) var(--sp-4); border-top: 1px solid var(--c-line); }
 #rpPrompt { flex: 1; resize: none; max-height: 240px; border-radius: var(--r-3); padding: var(--sp-2) var(--sp-4); }
 /* The three message boxes: one line of text sits in the middle of a 44px box (1lh is the box's line height; its
@@ -1490,11 +1533,10 @@ textarea.mono { font-family: var(--font-mono); font-size: var(--fs-2); }
   .rp-hero { flex-direction: column; }
   .rp-portrait { width: min(280px, 70%); }
   #rpModel { max-width: 160px; }
-  .rp-chat .ctx-meter { display: none; }
 }
 @media (hover: none), (max-width: 700px) {
   .rp-pic :is(.rp-use, .rp-pic-del, .rp-bgset) { opacity: 1; }
-  .rp-char, .rp-chip, .rp-opts label, .rp-pin .x, .rp-noterow .x, .rp-alts button, .rp-who, .rp-note-acts select { min-height: var(--touch); }
+  .rp-slider input[type=range], .rp-char, .rp-chip, .rp-opts label, .rp-pin .x, .rp-noterow .x, .rp-alts button, .rp-who, .rp-note-acts select { min-height: var(--touch); }
   .rp-pin .x, .rp-noterow .x, .rp-alts button { min-width: var(--touch); }
   .rp-pic :is(.rp-use, .rp-pic-del, .rp-bgset) { min-height: var(--touch); }
   .rp-pic .rp-bgset { min-width: var(--touch); }
@@ -1505,6 +1547,7 @@ textarea.mono { font-family: var(--font-mono); font-size: var(--fs-2); }
   #rpComposer { padding: var(--sp-2) var(--sp-3) var(--sp-3); }
   .rp-chat .topbar { padding: var(--sp-2) var(--sp-3); gap: var(--sp-1); }
   #rpModel, #rpModel + .list-refresh { display: none; }   /* the model is picked in Settings (or a wider window); the bar keeps the character and Memory */
+  .rp-chat .rp-who { padding-inline: 2px; }
   .rp-pic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rp-nav { position: sticky; bottom: 0; background: var(--c-page); padding: var(--sp-2) 0; margin-top: var(--sp-4); }
   .rp-mem { width: 100%; }

@@ -95,6 +95,8 @@ Your chats, characters, pictures, settings and training aren't part of the downl
    the destination** when Windows asks.
 5. Start Lumi.
 
+If you changed `web/character-choices.js`, copy your version back in after updating.
+
 ### Quitting
 
 Click **Quit Lumi** at the bottom of the sidebar, or press `Esc` when nothing else is open. Closing the window also
@@ -124,8 +126,12 @@ Chat with characters in a story.
 - Lumi is always available as a character to talk to.
 - Click **New** next to Characters to create your own. There are four short steps: appearance, personality, opening
   scene, and portrait. Only the name is required, and **Write with AI** can write the longer parts for you.
+- Pick looks, manner and traits from lists, sliders and buttons, or type your own. **Fill in the rest with AI** writes
+  the longer parts for you. To change the choices, edit `web/character-choices.js`.
 - Generate portraits with ComfyUI, upload your own, or drag an image onto a character.
 - Click **Picture** at the top of a roleplay chat to illustrate the current moment in the story.
+- Put a wide picture behind the chat with **Use as chat background**, then set how clearly it shows under **⋯** >
+  **Chat background**.
 - Check or edit what the character remembers in the **Memory** panel, and click **Pin** under any message you never
   want forgotten.
 
