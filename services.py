@@ -50,6 +50,10 @@ def detect():
                 ollama_cli = cand
                 break
     base = os.path.join(LOCAL, "Comfy-Desktop", "ComfyUI-Installs", "ComfyUI")
+    if not os.path.isfile(os.path.join(base, "ComfyUI", "main.py")):   # an install with another name: the newest one
+        mains = glob.glob(os.path.join(LOCAL, "Comfy-Desktop", "ComfyUI-Installs", "*", "ComfyUI", "main.py"))
+        if mains:
+            base = os.path.dirname(os.path.dirname(max(mains, key=os.path.getmtime)))
     py = os.path.join(base, "ComfyUI", ".venv", "Scripts", "python.exe")
     if not os.path.isfile(py):
         py = os.path.join(base, "standalone-env", "python.exe")
@@ -125,6 +129,12 @@ def _hidden():
     return {}
 
 
+def found(which):
+    """An app that was missing has been installed since."""
+    if state[which]["state"] == "missing":
+        state[which].update(state="off", detail="installed, not started yet")
+
+
 def start_ollama(cfg, ollama_url):
     s = state["ollama"]
     if _up(ollama_url + "/api/version"):
@@ -136,7 +146,7 @@ def start_ollama(cfg, ollama_url):
     if os.path.basename(exe).lower() == "ollama app.exe":
         exe = os.path.join(os.path.dirname(exe), "ollama.exe")
     if not os.path.isfile(exe):
-        s.update(state="missing", detail="Ollama isn't installed (or isn't where Lumi looks). Get it from ollama.com, then restart Lumi.")
+        s.update(state="missing", detail="Ollama isn't installed (or isn't where Lumi looks). Settings, Models, can install it.")
         return
     s.update(state="starting", detail="launching Ollama in the background…")
     env = dict(os.environ)
@@ -168,7 +178,7 @@ def start_comfy(cfg, comfy_url, log_dir):
         return
     py, main = cfg.get("comfy_python", ""), cfg.get("comfy_main", "")
     if not (os.path.isfile(py) and os.path.isfile(main)):
-        s.update(state="missing", detail="ComfyUI isn't installed (or isn't where Lumi looks). Pictures need ComfyUI Desktop from comfy.org; start it yourself or restart Lumi after installing it.")
+        s.update(state="missing", detail="ComfyUI isn't installed (or isn't where Lumi looks). Settings, Models, can install it.")
         return
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, "comfyui.log")

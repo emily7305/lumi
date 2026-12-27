@@ -108,11 +108,12 @@ Copy short but important code snippets, paths, error messages and names exactly.
 // ==== Server calls
 async function tool(name, args) {
   try { return await api('/api/code/tool', { json: { name, args } }); }
-  catch (e) { return { error: e.message }; }
+  catch (e) { return { error: e.offline ? 'The connection to Lumi dropped during this call, so it may or may not have finished. Check before doing it again.' : e.message }; }
 }
 
 async function streamChat(body, signal, onDelta) {
-  const post = () => fetch('/ollama/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+  const rid = uid();   // the server keeps a copy of the reply, so a phone that lost its connection can pick it up
+  const post = () => fetch('/ollama/api/chat', { method: 'POST', headers: replyHeaders({ id: rid, kind: 'code', view: 'code', title: session.title }), body: JSON.stringify(body), signal });
   let r = await post();
   if (!r.ok) {
     let err = errText(await r.json().catch(() => ({}))) || `HTTP ${r.status}`;
@@ -122,9 +123,21 @@ async function streamChat(body, signal, onDelta) {
   const out = { content: '', thinking: '', tool_calls: [], prompt: 0, gen: 0, doneReason: '', looped: false };
   const looping = loopCheck();
   const reader = r.body.getReader(), dec = new TextDecoder();
-  let buf = '';
+  let buf = '', complete = false;
+  const dropped = async e => {
+    if (e.name === 'AbortError') { stopReply(rid); throw e; }
+    const late = await pickUpReply(rid, signal, x => { out.content = x.content; out.thinking = x.thinking; onDelta(out); }).catch(e2 => { stopReply(rid); throw e2; });
+    if (!late) throw e;
+    if (late.state === 'error') throw new Error(late.error);
+    out.tool_calls = late.tool_calls;
+    out.prompt = late.end.prompt_eval_count || 0; out.gen = late.end.eval_count || 0; out.doneReason = late.end.done_reason || '';
+    return out;
+  };
   for (;;) {
-    const { value, done } = await reader.read();
+    let part;
+    try { part = await reader.read(); } catch (e) { return dropped(e); }
+    const { value, done } = part;
+    if (done && !complete) return dropped(new Error('The connection closed before the reply was done.'));
     if (done) break;
     buf += dec.decode(value, { stream: true });
     let nl;
@@ -138,11 +151,12 @@ async function streamChat(body, signal, onDelta) {
       if (m.thinking) out.thinking += m.thinking;
       if (m.tool_calls) out.tool_calls.push(...m.tool_calls);
       if (j.lumi_replace != null) { out.content = j.lumi_replace; out.thinking = ''; out.tool_calls = []; }   // held by a content check
+      if (j.done) complete = true;
       if (j.done) { out.prompt = j.prompt_eval_count || 0; out.gen = j.eval_count || 0; out.doneReason = j.done_reason || ''; }
       // Thinking that keeps repeating itself never recovers: end this reply (closing the stream stops Ollama).
       if (looping(out.thinking || splitThink(out.content).think)) {
         out.looped = true;
-        await reader.cancel().catch(() => {});
+        await reader.cancel().catch(() => {}); stopReply(rid);
         return out;
       }
       onDelta(out);
@@ -275,7 +289,7 @@ async function runAgent({ run, agent, kind, emit, extraSys = '' }) {
     // ---- the reply looped: drop it (nothing goes into history) and ask again, at most twice per run
     if (res.looped) {
       if (++loops > 2) {
-        emit({ type: 'note', text: 'Paused: the model kept repeating the same thinking. Press Continue to try again, or pick another model.', action: 'continue' });
+        emit({ type: 'note', text: 'Paused: the model kept repeating the same thinking. Press Continue to try again, or choose another model.', action: 'continue' });
         final = '(Stopped: the model kept repeating its thinking.)'; agent.pause = 'loop';
         agent.status = 'done'; agent.ended = Date.now(); agent.result = final; renderAgents();
         return final;
@@ -373,8 +387,8 @@ async function execTool(name, args, kind, emit) {
       if (risks.length) item.preview.risks = risks;
       touch(item); focusItem(item);
       setWaiting(true);   // so an approval card scrolled out of view doesn't look like the agent froze
-      const decision = await new Promise(res => approvals.set(item.id, res));
-      approvals.delete(item.id);
+      const decision = await new Promise(res => { approvals.set(item.id, res); asking.set(item.id, { id: item.id, name, args, risks, text: argSummary(name, args) }); reportAgent(); });
+      approvals.delete(item.id); asking.delete(item.id); reportAgent();
       setWaiting(approvals.size > 0);
       if (decision.type === 'deny') {
         item.status = 'denied'; item.output = decision.feedback ? `Denied: ${decision.feedback}` : 'Denied by user.'; touch(item);
@@ -589,7 +603,7 @@ async function runMain() {
     }
   } catch (e) {
     for (const [, res] of approvals) res({ type: 'deny', feedback: 'stopped' });
-    approvals.clear();
+    approvals.clear(); asking.clear();
     if (e.name === 'AbortError') {
       addItem({ type: 'note', text: 'Stopped.' });
       session.agents.forEach(a => { if (a.status === 'running') a.status = 'stopped'; });
@@ -632,7 +646,7 @@ async function autoTitle(s) {
     if (!t || s.titleSet) return;
     s.title = t;
     if (s === session) { renderSessionSelect(); saveSoon(); return; }
-    await api('/api/code/session', { json: s });   // you moved to another session meanwhile: save this one as it is
+    await putSession(s);   // you moved to another session meanwhile: save this one as it is
     const e = sessionsList.find(x => x.id === s.id); if (e) e.title = t;
     renderSessionSelect();
   } catch { /* keep the first-message title */ }
@@ -846,9 +860,9 @@ function renderTranscript() {
   if (!session.items.length) {
     // No folder yet: one clear next step. With a folder: the four most useful starts; the rest are one "/" away.
     const starters = ['/explain', '/fix', '/review', '/init'];
-    t.innerHTML = `<div class="c-empty"><h2><span class="${workspaces.length ? 'lamp done' : 'lamp'}" aria-hidden="true"></span>What shall we build today?</h2>
-      <div>${workspaces.length ? `Working in <b>${esc(workspaces[0])}</b>${workspaces.length > 1 ? ` +${workspaces.length - 1} more` : ''}.` : 'Open a project folder and I can read, search and edit its files, or attach a file with the Attach button.'}
-      ${workspaces.length ? 'I can read, search and edit files and run commands.' : ''} You approve every change first.</div>
+    t.innerHTML = `<div class="c-empty"><h2><span class="${workspaces.length ? 'lamp done' : 'lamp'}" aria-hidden="true"></span>What would you like to build?</h2>
+      <div>${workspaces.length ? `Working in <b>${esc(workspaces[0])}</b>${workspaces.length > 1 ? ` +${workspaces.length - 1} more` : ''}.` : 'Open a project folder so the agent can read, search and edit its files, or attach a file.'}
+      ${workspaces.length ? 'The agent can read, search and edit files and run commands.' : ''} You approve every change.</div>
       ${workspaces.length ? `<div class="cmds">${starters.map(n => COMMANDS.find(c => c.name === n)).filter(Boolean).map(c => `<button data-cmd="${c.name}"><code>${c.name}</code> <span class="muted">${esc(c.desc)}</span></button>`).join('')}</div>
       <div class="cmds-more muted">Type <code>/</code> in the box below for all commands (tests, commits, summarizing…).</div>`
       : '<div class="c-cta"><button type="button" class="btn primary big" data-open-folder>Open a folder</button></div>'}</div>`;
@@ -963,14 +977,14 @@ function renderAgents() {
   const dur = a => a.started ? Math.round(((a.ended || Date.now()) - a.started) / 1000) + 's' : '';
   const note = `<div class="agent-card"><div class="ah"><span>Task note</span><button type="button" class="btn tiny ghost" data-note-edit data-asset="A017" title="Read or edit the task note">Edit</button></div>${
     session.taskNote ? `<div class="task-note content">${renderMarkdown(session.taskNote)}</div>`
-      : '<div class="small muted mt-1">Empty. Lumi writes it when older steps are summarized, or press Edit to write the goal and your rules yourself.</div>'}</div>`;
+      : '<div class="small muted mt-1">Empty. Press Edit to add a goal and rules. Lumi also updates it when it summarizes older steps.</div>'}</div>`;
   el.innerHTML = note + todos + session.agents.map(a => `
     <div class="agent-card" data-agent="${a.id}">
       <div class="ah"><span>${esc(a.name)}</span><span class="badge ${a.status}">${a.status}</span></div>
       <div class="am">${a.kind}${a.tools ? ` · ${a.tools} tool calls` : ''}${a.ctx ? ` · ${fmtK(a.ctx)} ctx` : ''}${a.gen ? ` · ${fmtK(a.gen)} generated` : ''}${dur(a) && a.kind !== 'main' ? ' · ' + dur(a) : ''}</div>
       ${a.task ? `<div class="at" title="${esc(a.task)}">${esc(a.task)}</div>` : ''}
       ${a.result && a.kind !== 'main' ? `<details class="mt-1"><summary class="small muted">Report</summary><div class="text-2 content">${renderMarkdown(a.result)}</div></details>` : ''}
-    </div>`).join('') + (session.agents.length === 1 ? '<div class="small pad-xs muted">Subagents the main agent starts (with the <code>task</code> tool) show up here with their status, tool calls and reports.</div>' : '');
+    </div>`).join('') + (session.agents.length === 1 ? '<div class="small muted mt-2">Subagents started by the main agent appear here, with their status and reports.</div>' : '');
 }
 $('#cp-agents').addEventListener('click', e => {
   if (e.target.closest('[data-note-edit]')) return editCodeNote();
@@ -992,7 +1006,7 @@ function renderChanges() {
         <span class="plus">+${st.add}</span><span class="minus">−${st.del}</span>
         <button class="btn tiny" data-c="view">Diff</button><button class="btn tiny danger" data-c="revert" title="${c.original == null ? 'Delete this new file' : 'Restore the original'}">Revert</button></div>
       <div class="diff" hidden></div></div>`;
-  }).join('') : '<div class="pad-s small muted">Files the agent creates or edits in this session appear here, with diffs and one-click revert.</div>';
+  }).join('') : '<div class="pad-s small muted">Files changed in this session appear here. You can review and undo each change.</div>';
 }
 $('#cp-changes').addEventListener('click', async e => {
   const b = e.target.closest('[data-c]'); if (!b) return;
@@ -1051,7 +1065,7 @@ async function setWorkspaces(body) {
 function renderWorkspaces() {
   $('#cwList').innerHTML = workspaces.map((w, i) => `<div class="ws ${i === 0 ? 'active' : ''}" data-asset="A025" data-w="${esc(w)}" title="${esc(w)}${i === 0 ? ' (primary)' : ': click to make primary'}">
     <span class="n">${esc(w.split(/[\\/]/).pop() || w)}</span><button class="x" data-rm="${esc(w)}" title="Close folder" aria-label="Close folder" data-asset="A013">Remove</button></div>`).join('') ||
-    '<div class="pad-s small muted">No folder open.</div>';
+    '<div class="px-3 small muted">No folder open.</div>';
   renderTree();
 }
 $('#cwList').onclick = async e => {
@@ -1109,19 +1123,35 @@ let treeTimer = 0;
 const refreshTreeSoon = () => { clearTimeout(treeTimer); treeTimer = setTimeout(renderTree, 600); };
 
 // ==== Sessions
-let saveTimer = 0;
+let saveTimer = 0, savingNow = Promise.resolve();
 function saveSoon() {
   if (!session || !session.items.length) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     session.updated = Date.now();
     LS.set('codeSession', session.id);
-    try { await api('/api/code/session', { json: session }); } catch (e) { console.warn('session save failed', e); }
+    await putSession(session);
     const i = sessionsList.findIndex(s => s.id === session.id);
     const entry = { id: session.id, title: session.title, updated: session.updated };
     if (i >= 0) sessionsList[i] = entry; else sessionsList.unshift(entry);
     renderSessionSelect();
   }, 700);
+}
+/** One save at a time, each from the version the last one gave (rev), so two devices never write over each other. */
+function putSession(s) {
+  return savingNow = savingNow.then(async () => {
+    try {
+      const r = await api('/api/code/session', { json: s });
+      s.rev = r.rev;
+      if (!r.copied) return;
+      const old = s.title;
+      s.id = r.copied.id; s.title = r.copied.title; s.titleSet = true;
+      if (s === session) LS.set('codeSession', s.id);
+      toast(`“${old}” was also worked on from another device. Yours is kept as “${s.title}”.`, { kind: 'warn' });
+      sessionsList = (await api('/api/code/sessions')).sessions || sessionsList;
+      renderSessionSelect();
+    } catch (e) { console.warn('session save failed', e); }
+  });
 }
 function renderSessionSelect() {
   const list = [...sessionsList];
@@ -1148,7 +1178,7 @@ function startNewSession() {
   afterSessionChange();
 }
 function afterSessionChange() {
-  approvals.clear();
+  for (const id of [...approvals.keys()]) if (!elsewhere.has(id)) approvals.delete(id);
   $('#cCheck').value = session.doneCheck || '';
   renderSessionSelect(); renderTranscript(); renderAgents(); renderChanges(); updateCodeCtx();
 }
@@ -1201,6 +1231,7 @@ async function editCodeNote() {
 }
 $('#csNote').onclick = editCodeNote;
 function setBusy(b) {
+  reportAgent(b);
   $('#cSend').hidden = b; $('#cStop').hidden = !b;
   $('#csSelect').disabled = b; $('#csNew').disabled = b;
 }
@@ -1266,6 +1297,53 @@ fillModelSelects = function () {
   sel.innerHTML = models.map(modelOption).join('') || noModelsOption();
   const chat = LS.get('chatModel', '');
   sel.value = models.includes(want) ? want : models.includes(chat) ? chat : models[0] || '';
+};
+
+// ==== Other devices
+// The agent runs in the page that started it. That page tells the server what it is doing and what it waits for, so a
+// paired phone (or the PC, when the phone runs it) can see it and answer.
+const asking = new Map();   // approval id -> what another device needs to show the question
+let agentBusy = false, reports = 0;
+async function reportAgent(busy = agentBusy) {
+  agentBusy = busy;
+  const mine = ++reports;
+  while (mine === reports) {
+    try {
+      const { answers } = await api('/api/activity', { json: { wait: busy ? 20 : 0, approvals: [...asking.values()],
+        items: busy ? [{ kind: 'code', label: 'The coding agent is working', detail: session.title, view: 'code' }] : [] } });
+      for (const [id, a] of Object.entries(answers || {})) approvals.get(id)?.(a);
+    } catch { if (!busy) return; await sleep(3000); }
+    if (!busy) return;
+  }
+}
+const elsewhere = new Map();   // approval id -> its card, asked by an agent on another device
+window.codeApprovals = async list => {
+  const host = $('#cElsewhere');
+  for (const [id, card] of elsewhere) if (!list.some(a => a.id === id)) { card?.remove(); elsewhere.delete(id); approvals.delete(id); }
+  for (const a of list) {
+    if (elsewhere.has(a.id)) continue;
+    elsewhere.set(a.id, null);
+    const it = { id: a.id, name: a.name, args: a.args || {}, status: 'approval', preview: await buildPreview(a.name, a.args || {}) };
+    if (a.risks?.length) it.preview.risks = a.risks;
+    if (!elsewhere.has(a.id)) continue;   // answered while the preview loaded
+    approvals.set(a.id, async d => {
+      approvals.delete(a.id); elsewhere.get(a.id)?.remove();
+      try { await api('/api/activity/answer', { json: { page: a.page, id: a.id, ...d } }); }
+      catch (e) { toastError("Couldn't answer the agent", e); }
+      if (!elsewhere.size || [...elsewhere.values()].every(c => !c?.isConnected)) host.hidden = true;
+    });
+    const card = toolCard(it); elsewhere.set(a.id, card); host.append(card);
+  }
+  host.hidden = !host.querySelector('details');
+};
+window.codeRemote = async ids => {
+  try { sessionsList = (await api('/api/code/sessions')).sessions || []; } catch { return; }
+  if (!session) return;
+  if (ids.includes(session.id) && !abort && sessionsList.some(s => s.id === session.id)) {
+    const y = $('#cTranscript').scrollTop;
+    await loadSession(session.id);
+    if (!codeStick) $('#cTranscript').scrollTop = y;
+  } else renderSessionSelect();
 };
 
 // ==== Init

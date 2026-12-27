@@ -1,8 +1,8 @@
 # Lumi
 
 A local AI app for Windows. Chat with AI models, roleplay with characters, generate and edit pictures, let a coding
-helper work on your files, and train your own image styles (LoRAs). Everything runs on your own PC. No accounts, and
-nothing is sent online.
+helper work on your files, and train your own image styles (LoRAs). The models run on your own PC. Lumi needs no account,
+and your chats and pictures aren't uploaded anywhere. It goes online only to search for and download models or tools.
 
 Lumi won't write or draw anything sexual, gory, hateful, or dangerous, and that filter can't be turned off.
 
@@ -16,9 +16,9 @@ made to your files, and anything you share. Lumi is provided as-is, with no warr
 
 - Windows 10 or 11
 - [Python](https://www.python.org/downloads/) 3.11 or newer (tick **Add python.exe to PATH** in the installer)
-- [Ollama](https://ollama.com/download) for running chat models
+- [Ollama](https://ollama.com/download) for running chat models (the setup can install it for you)
 - [ComfyUI Desktop](https://www.comfy.org/download) for generating pictures (only needed for images; Chat, Roleplay
-  and Code work without it)
+  and Code work without it, and the setup can install it too)
 - A GPU with at least 8 GB of VRAM for chat models, or 12 to 16 GB or more for picture generation and LoRA training
 
 Also recommended (run in PowerShell):
@@ -34,13 +34,16 @@ NudeNet handles fast local image checks, and Pillow generates gallery thumbnails
 Lumi doesn't come with any image models. It uses whatever you've put in ComfyUI's `models` folder, which lives inside
 the folder you chose when installing ComfyUI Desktop (`Documents\ComfyUI` unless you changed it).
 
+The easiest way to start is **Settings**, **Models**, **Open model guide**. It downloads a first image model, explains
+how to pick others on Hugging Face, and has buttons that open the right folders.
+
 Drop each file into the right place:
 
 - **SDXL, Illustrious, Pony, NoobAI, SD 1.5, SD 3.5 Medium and Lumina 2 / Neta Lumina models** go in
   `models\checkpoints`. Each one is a single `.safetensors` file. An SD 3.5 file without its own text encoders also
   needs `clip_g`, `clip_l` and a `t5xxl` file in `models\text_encoders`. Lumi adds the instruction Lumina 2 expects
   at the start of your prompt.
-  Pony and NoobAI have their own recipes on the Images tab, which add each model's quality tags to your prompt. NoobAI
+  Pony and NoobAI have their own workflows on the Images tab, which add each model's quality tags to your prompt. NoobAI
   comes in a standard and a v-prediction version: Lumi reads which one from the file, or you can set it under
   Fine-tune.
 - **LoRAs** go in `models\loras`.
@@ -72,17 +75,30 @@ If nothing opens, run `Lumi (with console).bat` to see what Lumi is doing and ch
 A short setup runs the first time you open Lumi:
 
 1. Enter your name.
-2. Pick a chat model. Lumi checks Ollama and lists a few options you can download, or you can pull one yourself in
-   PowerShell:
-   ```powershell
-   ollama pull gemma3:4b
-   ```
-3. Wait for Lumi to verify that ComfyUI is running and has an image model.
-4. Take a quick look at where everything lives.
+2. Get a chat model. If Ollama isn't installed, press **Install Ollama**. Then download one of the suggested models. Lumi
+   marks the one that suits your PC.
+3. If you want pictures, press **Install ComfyUI**. It opens Comfy Desktop, where you press Install once more, and then
+   Lumi can download a first image model.
+4. Optional: open the model guide to find more models, or to import ones you already have.
+5. Take a quick look at where everything lives.
+
+The install buttons use winget, Windows' own installer. If your PC doesn't have it, the setup links to the download pages.
 
 ![The setup, on the chat model step](screenshots/setup.png)
 
 You can rerun this anytime from **Settings**, **Run the setup again**.
+
+### More models
+
+**Settings**, **Models** opens the model guide:
+
+- **Chat:** search Hugging Face, choose a size (Lumi says which ones run well on your PC) and download it. You can
+  stop a download and continue it later. Your search words go to huggingface.co. The search leaves out models marked as
+  adult or uncensored, and models that need a Hugging Face account.
+- **Image:** two starter models, steps for finding others, and which file goes in which folder.
+- **Import:** open the chat model folder (`data\chat_models`), drag your `.gguf` files in, and press **Add to
+  Lumi**. Ollama makes its own copy, so you can delete the file afterwards. Image models and LoRAs go straight into
+  ComfyUI's folders, which open from here too.
 
 Lumi starts Ollama and ComfyUI automatically when it opens and stops them when it quits.
 
@@ -114,7 +130,7 @@ Chat with characters in a story.
 
 - Lumi is always available as a character to talk to.
 - Click **New** next to Characters to create your own. There are four short steps: appearance, personality, opening
-  scene, and portrait. Only the name is required, and **Draft it for me** can write the longer parts for you.
+  scene, and portrait. Only the name is required, and **Write with AI** can write the longer parts for you.
 - Generate portraits with ComfyUI, upload your own, or drag an image onto a character.
 - Click **Picture** at the top of a roleplay chat to illustrate the current moment in the story.
 - Check or edit what the character remembers in the **Memory** panel, and click **Pin** under any message you never
@@ -128,7 +144,7 @@ Generate and edit pictures with ComfyUI.
 
 - Type a description and click **Generate**, or use **Enhance prompt** to expand a short idea into a fuller
   description.
-- Pick your image model and LoRAs under **Look**, set dimensions under **Picture**, and save or load settings with
+- Pick your image model and LoRAs under **Model**, set dimensions under **Picture**, and save or load settings with
   **Presets** next to the prompt.
 - Use **Edit image** to modify an existing picture (you can also drag pictures straight from File Explorer).
 - Generated pictures go to the **Gallery**, where you can open them, reuse their settings, or send them to Chat.
@@ -156,9 +172,9 @@ Type `/` to see built-in commands like `/review` and `/explain`.
 
 Train an image model on a character, style, object, outfit, hairstyle, pose, expression, body part, place, camera look or lighting look in five steps:
 
-1. Choose what to teach and pick a model type (Illustrious / SDXL, Pony, NoobAI, SD 1.5, SD 3.5 Medium, FLUX.1,
+1. Choose the subject and a model type (Illustrious / SDXL, Pony, NoobAI, SD 1.5, SD 3.5 Medium, FLUX.1,
    Chroma, Z-Image or Qwen Image). Lumina 2 can make pictures but not train LoRAs.
-2. Add 15 to 40 training pictures.
+2. Add 15 to 40 training pictures. Lumi marks the ones that look nearly the same and suggests which to set aside.
 3. Review the captions. A chat model writes them for you, and you can edit any of them.
 4. Pick **Light**, **Balanced**, or **Strong** (Lumi estimates how long it will take).
 5. Train, then pick the checkpoint you like best. It gets added to ComfyUI and shows up on the Images tab.
@@ -190,10 +206,40 @@ folder to your antivirus exclusions and reinstall the trainer.
 ### Settings
 
 - **You:** Your name, avatar, and a few lines about yourself that roleplay characters can read.
-- **Chatting:** Creativity, chat memory size, and the model used for writing prompts.
+- **Chat:** Creativity, chat memory size, and the model used for writing prompts.
 - **Chat modes:** The system instructions behind General, Coding, Creative, and Custom.
 - **Where pictures are saved:** The folder your generated pictures go to.
+- **Models:** Open the model guide, or the folders your models go in.
 - **Setup:** Run the first-start setup again.
+
+## Use Lumi from your phone
+
+Your phone can open the Lumi that runs on your PC. Every tab works, and the PC does the work. It's off until you turn
+it on.
+
+**At home**
+
+1. On the PC, open **Settings**, find **Your phone** and press **Turn on phone access**.
+2. If Windows asks about the network, allow private networks only.
+3. With the phone on the same Wi-Fi, point its camera at the QR code and open the link.
+
+The code works once, for five minutes. After that the phone stays paired until you remove it on the same card. What
+passes over your Wi-Fi isn't encrypted, so only do this on a network you trust.
+
+**Away from home**
+
+This uses [Tailscale](https://tailscale.com/download), a free app from another company that joins your own devices in a
+private, encrypted network. It needs an account with them. Install it on the PC and the phone, sign in to both, then
+pick **Away from home** on the card and follow the steps. Don't open a port on your router.
+
+**Good to know**
+
+- The Code tab is off for phones. The agent can change files and run commands, so turn it on only if nobody else picks
+  up your phone.
+- The PC has to be on and awake. The card has a switch that keeps it awake.
+- Replies and pictures finish on the PC even if the phone loses its connection. The coding agent pauses if the phone
+  that started it goes to sleep, so start long jobs on the PC.
+- If you change the same chat on both devices at once, Lumi keeps both versions.
 
 ## Troubleshooting
 

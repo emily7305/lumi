@@ -10,6 +10,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const niceModel = m => { const s = String(m || ''); const [base, tag] = s.split(/:(?=[^/]*$)/); const name = base.split('/').pop().replace(/[-_.]?GGUF$/i, '');
   return tag && tag !== 'latest' ? `${name} · ${tag}` : name; };
 const modelOption = m => `<option value="${esc(m)}" title="${esc(m)}">${esc(niceModel(m))}</option>`;
+/** A touch screen: putting the cursor in a box would throw the keyboard up over what you came to read. */
+const onTouch = () => matchMedia('(hover: none)').matches;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -253,10 +255,10 @@ async function ollamaVramUsed() {
 /** A greeting that knows what time it is (Lumi lives in a night garden). */
 function greeting() {
   const h = new Date().getHours();
-  if (h < 5) return 'Good evening. What shall we make tonight?';
-  if (h < 12) return 'Good morning. What shall we make today?';
-  if (h < 18) return 'Good afternoon. What shall we make today?';
-  return 'Good evening. What shall we make tonight?';
+  if (h < 5) return 'Good evening. What would you like to create?';
+  if (h < 12) return 'Good morning. What would you like to create?';
+  if (h < 18) return 'Good afternoon. What would you like to create?';
+  return 'Good evening. What would you like to create?';
 }
 
 // Keyboard shortcuts. Alt-based so they never fight the browser's own Ctrl shortcuts.
@@ -375,46 +377,193 @@ document.addEventListener('keydown', e => {
 // it is limited to ~5 MB per site and is separate for 127.0.0.1 / localhost / other ports, so history kept only
 // there could get lost.
 const STORE = window.__STORE__ || null;          // null = an older server without the store
+const SYNC = window.__SYNC__ || null;            // { seq, revs }: which version of everything this page started from
+const PAGE_ID = uid();                           // so the server doesn't send this page its own changes
+// A phone that opened this page over the network (see remote.js); null in the PC's own window.
+const REMOTE = (() => { try { return JSON.parse(document.querySelector('meta[name="lumi-remote"]')?.content || 'null'); } catch { return null; } })();
+const DEVICE = REMOTE ? REMOTE.phone || 'this phone' : 'the PC';
+
+// What belongs to the device you are on: the open tab and chat, the picture form, the chosen models. A phone keeps
+// these to itself (starting from the PC's choices); chats, pictures and settings are shared and never stored on it.
+const DEVICE_KEYS = new Set(['view', 'currentConv', 'chatModel', 'preset', 'think', 'imgMode', 'imgSettings', 'imgPromptByMode', 'imgLoras',
+  'imgFineOpen', 'modelFoldOpen', 'editRefs', 'createRefs', 'editWf', 'wfBeforeEdit', 'rpView', 'rpMemOpen', 'rpModel', 'rpDraft', 'capModel',
+  'codeSession', 'codeMode', 'codeThink', 'codeAuto', 'codeModel']);
+const NOT_FROM_PC = new Set(['view', 'codeMode', 'rpDraft', 'editRefs', 'createRefs']);   // a phone starts these fresh (so never in Full auto)
+
+// Lists are saved item by item, so two open pages (the PC and a phone) never write over each other's chats.
+// known: what the server has, as far as this page knows: list -> id -> { rev, json }.
+const LISTS = { convs: () => convs, gallery: () => gallery, workflows: () => workflows, imgPresets: () => imgPresets };
+const known = {}, knownSettings = {};            // settings field -> { stored, local } as JSON
+if (STORE && SYNC) for (const k of Object.keys(LISTS))
+  known[k] = new Map((Array.isArray(STORE[k]) ? STORE[k] : []).filter(x => x?.id).map(x => [x.id, { rev: SYNC.revs[k]?.[x.id] || 0, json: JSON.stringify(x) }]));
+
+const savedSettings = { ...STORE?.settings };   // as the app folder has them, before anything moves in below
+
 const pendingSync = {};
-let syncTimer = 0, syncFailures = 0;
-async function flushSync() {
-  const items = { ...pendingSync };
-  if (!Object.keys(items).length) return;
-  for (const k of Object.keys(items)) delete pendingSync[k];
+let syncTimer = 0, syncFailures = 0, syncing = Promise.resolve();
+/** What changed since the last save, as the body for POST /api/store. */
+function takeChanges() {
+  const body = {}, sent = [], keys = Object.keys(pendingSync);
+  for (const k of keys) {
+    const v = pendingSync[k]; delete pendingSync[k];
+    if (SYNC && LISTS[k]) {
+      const list = LISTS[k]().filter(x => x?.id), have = new Set(list.map(x => x.id)), put = [];
+      list.forEach((x, at) => {
+        const json = JSON.stringify(x), was = known[k].get(x.id);
+        if (was?.json === json) return;
+        put.push({ item: JSON.parse(json), base: was?.rev || 0, at }); sent.push([k, x.id, json]);
+      });
+      const del = [...known[k]].filter(([id]) => !have.has(id)).map(([id, was]) => ({ id, base: was.rev }));
+      if (put.length || del.length) (body.lists ||= {})[k] = { put, del };
+    } else if (SYNC && k === 'settings') {
+      const set = {}, init = {}, unset = Object.keys(knownSettings).filter(f => !(f in settings));
+      for (const f of Object.keys(settings)) {
+        const json = JSON.stringify(settings[f]), was = knownSettings[f];
+        if (json !== was?.stored) (was?.stored === undefined && json === JSON.stringify(DEFAULT_SETTINGS[f]) ? init : set)[f] = settings[f];   // init: only a default
+      }
+      if (Object.keys(set).length || unset.length) (body.fields ||= {}).settings = structuredClone({ set, unset, init });
+    } else (body.items ||= {})[k] = v;
+  }
+  return { body, sent, keys };
+}
+const postStore = body => fetch('/api/store', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Studio-Token': STUDIO_TOKEN, 'X-Lumi-Client': PAGE_ID },
+  body: JSON.stringify(body) });
+/** Saves everything that is waiting. One save at a time: the next one starts from what the last one came back with. */
+function flushSync() { return syncing = syncing.then(saveChanges, saveChanges); }
+async function saveChanges() {
+  clearTimeout(syncTimer);
+  const { body, sent, keys } = takeChanges();
+  if (!Object.keys(body).length) return true;
   try {
-    let r = await fetch('/api/store', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Studio-Token': STUDIO_TOKEN },
-      body: JSON.stringify({ items }) });
-    if (r.status === 403 && await refreshToken()) r = await fetch('/api/store', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Studio-Token': STUDIO_TOKEN },
-      body: JSON.stringify({ items }) });
+    let r = await postStore(body);
+    if (r.status === 403 && await refreshToken()) r = await postStore(body);
     if (!r.ok) throw new Error('HTTP ' + r.status);
     syncFailures = 0;
+    savedChanges(body, sent, await r.json());
+    return true;
   } catch (e) {
-    for (const [k, v] of Object.entries(items)) if (!(k in pendingSync)) pendingSync[k] = v;   // retry later
+    for (const k of keys) if (!(k in pendingSync)) pendingSync[k] = body.items?.[k] ?? STORE[k];   // retry later
     if (++syncFailures === 3) console.warn('Saving to the app folder keeps failing:', e.message);
     clearTimeout(syncTimer); syncTimer = setTimeout(flushSync, Math.min(30000, 2000 * syncFailures));
+    return false;
   }
 }
+function savedChanges(body, sent, answer) {
+  for (const f of Object.keys(body.fields?.settings.set || {})) { const json = JSON.stringify(body.fields.settings.set[f]); knownSettings[f] = { stored: json, local: json }; }
+  for (const f of body.fields?.settings.unset || []) delete knownSettings[f];
+  if (answer.fields?.settings) window.takeSettings?.(answer.fields.settings);
+  for (const [k, res] of Object.entries(answer.lists || {})) {
+    for (const { id } of body.lists[k].del) known[k].delete(id);
+    for (const [, id, json] of sent.filter(x => x[0] === k)) if (id in res.revs) known[k].set(id, { rev: res.revs[id], json });
+    for (const m of res.merged) {   // someone else added to it too: take the version with both
+      const mine = sent.find(x => x[0] === k && x[1] === m.item.id), now = LISTS[k]().find(x => x.id === m.item.id);
+      if (now && mine && JSON.stringify(now) !== mine[2]) continue;   // changed again meanwhile: the next save sorts it out
+      putItem(k, m.item, m.rev);
+    }
+    for (const c of res.copied) keptAsCopy(c, sent.find(x => x[1] === c.from)?.[2]);
+    if (res.merged.length || res.copied.length) window.listChanged?.(k, [...res.merged.map(m => m.item.id), ...res.copied.map(c => c.id)]);
+  }
+}
+/** Both sides wrote something different in one chat. What you see stays on screen as the copy; the other one is added. */
+function keptAsCopy(c, json) {
+  const mine = convs.find(x => x.id === c.from), old = mine?.title;
+  if (mine) {
+    known.convs.delete(c.from);
+    mine.id = c.id; mine.title = c.title; mine.titleSet = true;
+    known.convs.set(c.id, { rev: c.rev, json: JSON.stringify({ ...JSON.parse(json), id: c.id, title: c.title, titleSet: true }) });
+    if (currentId === c.from) currentId = c.id;
+    if (shownConvId === c.from) shownConvId = c.id;
+    if (streamingConvId === c.from) streamingConvId = c.id;
+    LS.set('currentConv', currentId);
+  }
+  putItem('convs', c.theirs.item, c.theirs.rev);
+  toast(`“${old || 'This chat'}” was also changed on another device. Yours is kept as “${c.title}”.`, { kind: 'warn' });
+}
+/** Takes one item from the server into this page. Objects already in use stay the same objects. */
+function putItem(k, item, rev, at = 0) {
+  const list = LISTS[k](), mine = list.find(x => x.id === item.id);
+  if (mine) takeOver(mine, item); else list.splice(Math.min(at, list.length), 0, item);
+  if (STORE) STORE[k] = list;
+  known[k].set(item.id, { rev, json: JSON.stringify(mine || item) });
+}
+function takeOver(mine, item) {
+  const old = mine.messages;
+  for (const f of Object.keys(mine)) if (!(f in item)) delete mine[f];
+  Object.assign(mine, item);
+  if (!old || !item.messages) return;
+  mine.messages = item.messages.map((m, i) => {
+    const o = old[i];
+    if (!o || o.role !== m.role || (o.id || o.rid || o.content) !== (m.id || m.rid || m.content)) return m;
+    for (const f of Object.keys(o)) if (!(f in m)) delete o[f];
+    return Object.assign(o, m);
+  });
+}
 function queueSync(k, v) { pendingSync[k] = v; clearTimeout(syncTimer); syncTimer = setTimeout(flushSync, 400); }
+const onDevice = k => REMOTE && DEVICE_KEYS.has(k);
 const LS = {
   get(k, d) {
+    if (onDevice(k)) {
+      try { const v = localStorage.getItem('las.' + k); if (v != null) return JSON.parse(v); } catch {}
+      if (NOT_FROM_PC.has(k)) return d;
+    }
     if (STORE && Object.prototype.hasOwnProperty.call(STORE, k)) return STORE[k];
+    if (REMOTE) return d;
     try { const v = localStorage.getItem('las.' + k); return v == null ? d : JSON.parse(v); } catch { return d; }
   },
   set(k, v) {
-    if (STORE) { STORE[k] = v; queueSync(k, v); }
+    if (STORE && !onDevice(k)) { STORE[k] = v; queueSync(k, v); }
+    if (REMOTE && !onDevice(k)) return;   // chats and pictures are never written into the phone's own storage
     try { localStorage.setItem('las.' + k, JSON.stringify(v)); }
     catch { /* browser storage full, fine; the app-folder copy is the real one */ }
   },
 };
 // One-time move: anything that only exists in this browser's storage goes to the app folder.
 if (STORE) {
-  for (let i = 0; i < localStorage.length; i++) {
+  if (!REMOTE) for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
     if (!key?.startsWith('las.') || Object.prototype.hasOwnProperty.call(STORE, key.slice(4))) continue;
     try { const v = JSON.parse(localStorage.getItem(key)); STORE[key.slice(4)] = v; pendingSync[key.slice(4)] = v; } catch {}
   }
   if (Object.keys(pendingSync).length) syncTimer = setTimeout(flushSync, 400);
-  window.addEventListener('pagehide', () => { if (Object.keys(pendingSync).length) flushSync(); });
+  window.addEventListener('pagehide', () => {
+    const { body } = takeChanges();
+    if (!Object.keys(body).length) return;
+    // A small save goes out even while the page closes; a big one is sent the normal way, as before.
+    const url = `/api/store?t=${encodeURIComponent(STUDIO_TOKEN)}&p=${PAGE_ID}`, text = JSON.stringify(body);
+    if (text.length > 50000 || !navigator.sendBeacon(url, new Blob([text], { type: 'application/json' }))) postStore(body).catch(() => {});
+  });
+}
+
+// ---- replies that outlive the connection
+// The server finishes and saves a reply even if this page loses its connection (see jobs.py).
+/** Headers for a chat request the server should finish on its own. info: { id, kind, chat, title, view }. */
+const replyHeaders = info => ({ 'Content-Type': 'application/json', 'X-Lumi-Client': PAGE_ID, 'X-Lumi-Reply': encodeURIComponent(JSON.stringify(info)) });
+/** Stop: closing the connection is not enough any more, so say it. */
+function stopReply(id) { api('/api/reply/stop', { json: { id } }).catch(() => {}); }
+/** The connection broke in the middle of a reply: follow it from the server until it is done. onText gets
+    { content, thinking } as it grows. Returns the finished reply, or null when the server has none. */
+async function pickUpReply(id, signal, onText) {
+  for (let misses = 0; misses < (REMOTE ? 900 : 5);) {
+    if (signal?.aborted) throw new DOMException('stopped', 'AbortError');
+    try {
+      const r = await api('/api/reply/' + id, { signal });
+      misses = 0; onText?.(r);
+      if (r.state !== 'running') return r;
+      await sleep(600);
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      if (!e.offline) return null;
+      misses++; await sleep(2000);
+    }
+  }
+  return null;
+}
+/** api(), but a phone that lost its connection waits for it instead of giving up. For calls that are safe to repeat. */
+async function apiPatient(path, opts) {
+  for (let misses = 0; ; misses++) {
+    try { return await api(path, opts); }
+    catch (e) { if (!e.offline || misses >= (REMOTE ? 900 : 3)) throw e; await sleep(2000); }
+  }
 }
 
 // The server injects a per-run token into the page; /api calls must send it (blocks other websites).
@@ -441,12 +590,13 @@ async function api(path, opts = {}, retried = false) {
   if (opts.json !== undefined) {
     opts = { ...opts, method: opts.method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(opts.json) };
   }
-  if (path.startsWith('/api/')) opts = { ...opts, headers: { ...(opts.headers || {}), 'X-Studio-Token': STUDIO_TOKEN } };
+  if (path.startsWith('/api/')) opts = { ...opts, headers: { ...(opts.headers || {}), 'X-Studio-Token': STUDIO_TOKEN, 'X-Lumi-Client': PAGE_ID } };
   let r;
   try { r = await fetch(path, opts); }
   catch (e) {
     if (e.name === 'AbortError') throw e;
-    throw new Error("Couldn't reach the Lumi server. If you just restarted it, reload this page (F5); if its window is closed, start it again.");
+    throw Object.assign(new Error(REMOTE ? `${REMOTE.pc} can't be reached right now. Check the connection, then try again.`
+      : "Couldn't reach the Lumi server. If you just restarted it, reload this page (F5); if its window is closed, start it again."), { offline: true });
   }
   const text = await r.text();
   let j; try { j = JSON.parse(text); } catch { j = { raw: text }; }
@@ -488,7 +638,7 @@ const DEFAULT_SETTINGS = {
   compactAt: 75,       // auto-compact when a chat reaches this % of num_ctx
   keepMsgs: 6,         // recent messages kept verbatim when compacting
   keep_alive: '10m',
-  version: 2,
+  version: 3,
   enhanceModel: '',
   prompts: {
     general: 'You are a helpful, friendly assistant. Answer clearly and concisely.',
@@ -497,13 +647,14 @@ const DEFAULT_SETTINGS = {
     custom: '',
   },
   // Roleplay: shared by every character. A character's behaviour comes only from its own fields.
-  rp: { temperature: 0.9, maxReply: 700, memPct: 20, autoMemory: true },
+  rp: { temperature: 0.9, maxReply: 2048, memPct: 20, autoMemory: true },
   // You: your own name, a few lines about you (sent to roleplay characters) and a picture beside your messages.
   // avatar is the id of a picture stored by /api/chatimg, which checks every picture before keeping it.
   you: { name: '', about: '', avatar: '' },
   setupDone: false,
 };
 let settings = loadSettings();
+for (const f of Object.keys(settings)) knownSettings[f] = { stored: JSON.stringify(savedSettings[f]), local: JSON.stringify(settings[f]) };
 function loadSettings() {
   const saved = LS.get('settings', {});
   const s = Object.assign({}, DEFAULT_SETTINGS, saved);
@@ -516,6 +667,10 @@ function loadSettings() {
   if (!(s.version >= 2)) {   // settings saved by v1: move the old 8k default up to 32k
     if (s.num_ctx === 8192 || !s.num_ctx) s.num_ctx = DEFAULT_SETTINGS.num_ctx;
     s.version = 2;
+  }
+  if (s.version < 3) {   // the old limit of 700 tokens cut long roleplay replies off
+    if (s.rp.maxReply === 700) s.rp.maxReply = DEFAULT_SETTINGS.rp.maxReply;
+    s.version = 3;
   }
   return s;
 }
@@ -541,10 +696,13 @@ let gallery = LS.get('gallery', []);
 let attachments = [];          // base64 images (no data: prefix) waiting to be sent
 let chatAbort = null;
 let imgJob = null;             // { promptId, cancelled }
-const clientId = uid();
+const clientId = PAGE_ID;
 
 // ---- chat images: stored as files on the server (data\chat_images), referenced by id in messages.
 // Older chats kept base64 inline (m.images); the server converts those on load/save.
+/** A smaller copy of a picture Lumi keeps (the server makes it), or the same address when there is none. */
+const sizedImg = (src, w) => /^\/(files|api\/(chatimg|rp\/img|train\/img))\/(?!.*\.gif)/i.test(src) ? src + (src.includes('?') ? '&' : '?') + 'w=' + w : src;
+const pageImg = src => REMOTE ? sizedImg(src, 1600) : src;   // pictures in a chat: a phone gets a lighter copy
 const chatImgUrl = id => `/api/chatimg/${id}?t=${encodeURIComponent(STUDIO_TOKEN)}`;
 // ---- you
 const youName = () => (settings.you.name || '').trim();
@@ -601,7 +759,7 @@ function showView(v) {
   $('#chatSide').style.visibility = v === 'chat' ? 'visible' : 'hidden';
   closeSideMore(); closeSidePanels();
   LS.set('view', v);
-  if (v === 'chat') { autosize(); $('#prompt').focus(); }   // re-measure now that the box is visible
+  if (v === 'chat') { autosize(); if (!onTouch()) $('#prompt').focus(); }   // re-measure now that the box is visible
   if (v === 'roleplay') window.rpOnShow?.();
 }
 
@@ -618,10 +776,11 @@ async function refreshStatus(first) {
       if (statusChecked && !had !== !names.length && !currentConv()?.messages.length) renderMessages();   // the empty chat's model note
     }
     const awake = await awakeModels();
-    $('#ollamaInfo').innerHTML = `· online · ${names.length} models${awake.length ? ` · <span class="model-awake">${awake.length} awake</span>` : ''}`;
-    $('#ollamaInfo').parentElement.title = `Ollama is online with ${names.length} models${awake.length ? `, ${awake.length} awake` : ''}`;   // the line can end in an ellipsis
+    $('#ollamaInfo').innerHTML = `· online · ${names.length} models${awake.length ? ` · <span class="model-awake">${awake.length} loaded</span>` : ''}`;
+    $('#ollamaInfo').parentElement.title = `Ollama is online with ${names.length} models${awake.length ? `, ${awake.length} loaded` : ''}`;   // the line can end in an ellipsis
     markAwake(awake);
   } catch (e) {
+    if (REMOTE && e.offline && !first) return;   // only the way to the PC is gone: what it runs hasn't changed
     $('#dotOllama').className = 'dot bad';
     if (first || models.length) { models = []; ollamaDown = true; fillModelSelects(); }
     await showServiceState('ollama', '#ollamaInfo', '#dotOllama');
@@ -636,7 +795,8 @@ async function refreshStatus(first) {
     showVram(d);
     // Also right after ComfyUI comes online: lists read while it was still starting can be missing models.
     if (first || !wasOnline || !comfy.ckpts.length) await loadComfyInfo();
-  } catch {
+  } catch (e) {
+    if (REMOTE && e.offline && !first) return;
     $('#dotComfy').className = 'dot bad';
     showVram(null);
     if (first) comfyOfflinePickers();
@@ -691,8 +851,8 @@ function markAwake(awake) {
     for (const o of $(sel)?.options || []) {
       if (!o.value) continue;
       const base = o.dataset.base ??= o.textContent, on = awake.includes(o.value);
-      o.textContent = on ? `${base} · awake` : base;
-      o.title = on ? `${o.value}: already loaded, answers right away` : `${o.value}: takes a moment to wake up on the first message`;
+      o.textContent = on ? `${base} · loaded` : base;
+      o.title = on ? `${o.value}: already loaded, so it answers immediately` : `${o.value}: loads when you send the first message`;
     }
   }
 }
@@ -828,7 +988,7 @@ $('#freeComfy').onclick = async () => {
   const after = await comfyVramFree();
   if (before != null && after != null) {
     const freed = after - before, real = freed > 256 * 1048576;
-    toast(real ? `Freed ${gb(freed)} GB of graphics memory for chatting.` : 'The image model was already asleep, nothing to free.', { kind: real ? 'ok' : 'info' });
+    toast(real ? `Freed ${gb(freed)} GB of graphics memory for chatting.` : "The image model wasn't loaded, so there was nothing to free.", { kind: real ? 'ok' : 'info' });
   }
   refreshStatus();
 };
@@ -857,10 +1017,15 @@ function setLabel(btn, text) {
   btn.textContent = text;
 }
 function flash(btn, text) {
-  const o = btn.dataset.flashOf ?? btn.textContent; btn.dataset.flashOf = o;   // a second click mid-flash keeps the real word
-  setLabel(btn, text); announce(text);
+  const o = btn.dataset.flashOf ?? btn.textContent, w = btn.getBoundingClientRect().width;
+  if (btn.dataset.flashOf == null && w) Object.assign(btn.style, { boxSizing: 'border-box', width: w + 'px', paddingInline: '0', textAlign: 'center', justifyContent: 'center', whiteSpace: 'nowrap' });   // same size, so nothing beside it moves
+  btn.dataset.flashOf = o;   // a second click mid-flash keeps the real word
+  btn.textContent = text; announce(text);
   clearTimeout(btn._flashT);
-  btn._flashT = setTimeout(() => { setLabel(btn, o); delete btn.dataset.flashOf; }, 1200);
+  btn._flashT = setTimeout(() => {
+    btn.textContent = o; delete btn.dataset.flashOf;
+    for (const k of ['boxSizing', 'width', 'paddingInline', 'textAlign', 'justifyContent', 'whiteSpace']) btn.style[k] = '';
+  }, 1200);
 }
 
 // ==== Markdown
@@ -1058,7 +1223,7 @@ $('#convList').addEventListener('keydown', e => {   // rows open with Enter/Spac
 });
 $('#convList').ondblclick = e => { const row = e.target.closest('.conv'); if (row) renameConv(row.dataset.id); };
 $('#chatSearch').oninput = renderConvList;
-$('#newChat').onclick = () => { currentId = null; saveConvs(); openConv(); $('#prompt').focus(); };
+$('#newChat').onclick = () => { currentId = null; saveConvs(); openConv(); if (!onTouch()) $('#prompt').focus(); };
 let streamingConvId = null;   // the chat that's currently receiving a reply (one at a time)
 
 // Unsent text and attachments belong to the chat they were typed in, not to the message box.
@@ -1095,12 +1260,12 @@ function renderMessages() {
   if (!c || !c.messages.length) {
     messagesEl.innerHTML = `<div class="empty">
       <h2><span class="${models.length ? 'lamp done' : !statusChecked ? 'lamp working' : 'lamp'}" aria-hidden="true"></span>${esc(greeting())}${models.length ? '<span class="sr-only"> (a chat model is ready)</span>' : ''}</h2>
-      ${models.length ? '<div>Ask anything, or start with one of these.</div>' : `<div>${!statusChecked ? 'Waking up your models…' : '<span class="err">I can\'t find a chat model yet.</span> Start Ollama in the sidebar, or install a model: run <code>ollama pull gemma3:4b</code> in PowerShell, then come back. Settings, Setup walks you through it.'}</div>`}
+      ${models.length ? '<div>Ask a question, or choose a suggestion.</div>' : `<div>${!statusChecked ? 'Checking for chat models…' : '<span class="err">No chat model found.</span> ' + (REMOTE ? 'Start Ollama in the sidebar, or add a model in Lumi on the PC.' : 'Start Ollama in the sidebar, or download a model.')}</div>${statusChecked && !REMOTE ? '<div class="mt-2"><button type="button" class="btn" data-get="guide">Open model guide</button></div>' : ''}`}
       <div class="suggestions">
-        <button data-s="/img a cozy cabin in a snowy forest at night, warm light in the windows, cinematic">Paint a cozy snowy cabin<small>Wakes the image model, so the first one takes a moment</small></button>
-        <button data-s="Help me write a detailed image prompt for: ">Help me write an image prompt</button>
-        <button data-s="Explain in simple words what LoRA strength does and what values I should try.">What does LoRA strength do?</button>
-        <button data-s="Give me 5 fun, creative ideas for pictures I could make today.">Give me picture ideas</button>
+        <button data-s="/img a cozy cabin in a snowy forest at night, warm light in the windows, cinematic">Create a picture of a snowy cabin<small>The first picture takes longer while the image model loads</small></button>
+        <button data-s="Help me write a detailed image prompt for: ">Write an image prompt</button>
+        <button data-s="Explain in simple words what LoRA strength does and what values I should try.">Explain LoRA strength</button>
+        <button data-s="Give me 5 fun, creative ideas for pictures I could make today.">Suggest picture ideas</button>
       </div></div>`;
     return;
   }
@@ -1146,14 +1311,14 @@ function msgEl(m, i, c) {
   el.innerHTML = `${avatar}<div class="body">
       <div class="who">${who}<span class="actions">${actions}</span></div>
       <div class="msg-images"></div><div class="slot-think"></div><div class="content"></div><div class="meta"></div></div>`;
-  fillMsg(el, m);
+  fillMsg(el, m, !!m.live);
   return el;
 }
 
 function fillMsg(el, m, streaming = false) {
   const imgs = $('.msg-images', el), content = $('.content', el), think = $('.slot-think', el), meta = $('.meta', el);
   if (m.role === 'user') {
-    imgs.innerHTML = msgImgIds(m).map(id => `<img loading="lazy" src="${chatImgUrl(id)}" data-full="${chatImgUrl(id)}" alt="Attached image">`).join('') +
+    imgs.innerHTML = msgImgIds(m).map(id => `<img loading="lazy" src="${pageImg(chatImgUrl(id))}" data-full="${chatImgUrl(id)}" alt="Attached image">`).join('') +
       (m.images || []).map(b => `<img src="data:image/*;base64,${b}" data-full="data:image/*;base64,${b}" alt="Attached image">`).join('') +
       (m.imgsOff && (msgImgIds(m).length || m.images?.length) ? '<span class="off-note">not sent to the model any more (to save memory)</span>' : '');
     imgs.classList.toggle('off', !!m.imgsOff);
@@ -1165,7 +1330,7 @@ function fillMsg(el, m, streaming = false) {
     if (m.status === 'pending') content.innerHTML = `<div class="muted"><span class="lamp working" aria-hidden="true"></span>${esc(m.progress || 'Generating…')}</div>`;
     else if (m.error) content.innerHTML = `<div class="err" data-asset="A031">Problem: ${esc(m.error).replace(/\n/g, '<br>')}</div><div class="muted small">Press Make another to try again.</div>`;
     else content.innerHTML = `<div class="muted">${esc(m.content)}${m.deleted && !m.urls?.length ? ' <i>(image deleted)</i>' : ''}</div>`;
-    imgs.innerHTML = (m.urls || []).map(u => `<img src="${esc(u)}" data-full="${esc(u)}" data-info="${esc(m.content)}" alt="Generated image">`).join('');
+    imgs.innerHTML = (m.urls || []).map(u => `<img src="${esc(pageImg(u))}" data-full="${esc(u)}" data-info="${esc(m.content)}" alt="Generated image">`).join('');
     meta.textContent = m.seed != null && !m.error && m.status !== 'pending' ? `seed ${m.seed}${m.secs ? ` · ${m.secs}s` : ''}` : '';
     return;
   }
@@ -1199,6 +1364,8 @@ function msgAction(act, i, btn) {
   if (act === 'copy') {
     const txt = m.role === 'assistant' ? splitThink(m.content).rest : (m.role === 'image' ? (m.urls || []).map(u => location.origin + u).join('\n') : m.content);
     navigator.clipboard.writeText(txt); flash(btn, 'Copied');
+  } else if (['regen', 'edit'].includes(act) && c.messages.at(-1)?.live && !chatAbort) {
+    toast('This chat is getting a reply on another device. Wait for it first.');
   } else if (act === 'regen' && !chatAbort) {
     truncateConv(c, i); renderMessages(); runAssistant(c);
   } else if (act === 'edit' && !chatAbort) {
@@ -1361,7 +1528,7 @@ async function compactConv(c, signal, keepOverride) {
     { role: 'user', content: (c.summary ? `PREVIOUS SUMMARY:\n${c.summary}\n\n` : '') + `CONVERSATION TO SUMMARIZE:\n\n${transcript}` },
   ], { temperature: 0.2, signal });
   const clean = splitThink(summary).rest.trim();
-  if (!clean) throw new Error('The model wrote an empty summary, so nothing was summarized. Try again, or pick another chat model.');
+  if (!clean) throw new Error('The model wrote an empty summary, so nothing was summarized. Try again, or choose another chat model.');
   // The task note reads the whole chat since the last summary (the summarized part and the kept part),
   // so Done and Next are current; a failure here keeps the old note and never stops the summary.
   const note = await writeTaskNote($('#chatModel').value, c.taskNote,
@@ -1442,7 +1609,11 @@ function renderAttachments() {
 $('#attachments').onclick = e => { const b = e.target.closest('[data-rm]'); if (b) { attachments.splice(+b.dataset.rm, 1); renderAttachments(); } };
 $('#sendBtn').onclick = send;
 promptEl.addEventListener('input', () => updateSendState());
-$('#stopBtn').onclick = () => chatAbort?.abort();
+$('#stopBtn').onclick = () => {
+  if (chatAbort) return chatAbort.abort();
+  const m = currentConv()?.messages.at(-1);   // a reply this page only follows (see live.js)
+  if (m?.live) stopReply(m.rid);
+};
 $('#chatModel').onchange = () => { LS.set('chatModel', $('#chatModel').value); const c = currentConv(); if (c) { c.model = $('#chatModel').value; saveConvs(); } };
 $('#chatPreset').onchange = () => { const c = currentConv(); if (c) { c.preset = $('#chatPreset').value; saveConvs(); } LS.set('preset', $('#chatPreset').value); };
 $('#thinkMode').onchange = () => LS.set('think', $('#thinkMode').value);
@@ -1458,6 +1629,7 @@ async function send() {
   }
   const text = promptEl.value.trim();
   if (!text && !attachments.length) return;
+  if (currentConv()?.messages.at(-1)?.live) return toast('This chat is getting a reply on another device. Your message is still in the box.', { kind: 'warn' });
   // No chat model (Ollama offline)? Keep what was typed instead of posting a message nobody will answer.
   if (!$('#chatModel').value && !/^\/(img|image)\s/i.test(text)) {
     toastError(null, 'No chat model is available yet, so your message is still in the box. Is Ollama running? Start it, then send again.');
@@ -1524,8 +1696,8 @@ async function runAssistant(c) {
   const history = buildHistory(c);
   const sentEst = estimateHistory(history);
 
-  const msg = { role: 'assistant', content: '', thinking: '', model };
-  c.messages.push(msg); c.updated = Date.now();
+  const msg = { role: 'assistant', content: '', thinking: '', model, rid: uid(), live: true };   // live: still being written
+  c.messages.push(msg); c.updated = Date.now(); saveConvs();   // the server fills this one in if this page goes away
   if (messagesEl.querySelector('.empty')) messagesEl.innerHTML = '';
   const el = msgEl(msg, c.messages.length - 1, c);
   fillMsg(el, msg, true);   // show the "waiting for the model" hint straight away
@@ -1558,6 +1730,18 @@ async function runAssistant(c) {
     if (wait) setTimeout(run, wait); else run();
   };
   announce('Lumi is replying');
+  const finish = j => {
+    const tps = j.eval_count && j.eval_duration ? (j.eval_count / (j.eval_duration / 1e9)).toFixed(1) : null;
+    msg.stats = j.lumi_blocked ? 'Held by a content check'
+      : [`${j.eval_count || 0} tokens`, tps && `${tps} tok/s`, j.total_duration && `${(j.total_duration / 1e9).toFixed(1)}s`,
+        j.done_reason === 'length' && `stopped at the ${fmtK(REPLY_CAP)} token limit`].filter(Boolean).join(' · ');
+    // Real context size = prompt tokens + this reply. Remember it (and our estimate) for the meter.
+    c.ctxTokens = (j.prompt_eval_count || 0) + (j.eval_count || 0);
+    c.ctxEst = sentEst + estimateTokens(splitThink(msg.content).rest);
+    c.ctxMsgs = c.messages.length;
+    c.genTokens = (c.genTokens || 0) + (j.eval_count || 0);
+  };
+  let asked = false, complete = false;
 
   try {
     // Image references -> image data for the model (Ollama wants base64 in "images").
@@ -1577,15 +1761,18 @@ async function runAssistant(c) {
     } catch { msg.waitHint = 'Thinking…'; }
     paint();
     body.options = await replyOptions(model, think, +settings.temperature);
-    let r = await fetch('/ollama/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: chatAbort.signal });
+    await flushSync();   // the server must have this chat before it can finish the reply in it
+    const ask = () => fetch('/ollama/api/chat', { method: 'POST', headers: replyHeaders({ id: msg.rid, kind: 'chat', chat: c.id, title: c.title, view: 'chat' }), body: JSON.stringify(body), signal: chatAbort.signal });
+    asked = true;
+    let r = await ask();
     if (!r.ok) {
       let err = errText(await r.json().catch(() => ({}))) || `HTTP ${r.status}`;
       if ('think' in body && /think/i.test(err)) {           // model doesn't support thinking -> retry without
         delete body.think;
-        r = await fetch('/ollama/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: chatAbort.signal });
+        r = await ask();
         if (!r.ok) err = errText(await r.json().catch(() => ({}))) || `HTTP ${r.status}`; else err = null;
       }
-      if (err) throw new Error(/image|vision/i.test(err) && history.some(h => h.images) ? err + '. This model may not be able to see pictures. Pick one that can (like gemma3, qwen2.5vl or llava) and send again.' : err);
+      if (err) throw new Error(/image|vision/i.test(err) && history.some(h => h.images) ? err + '. This model may not be able to see pictures. Choose one that can (such as gemma3, qwen2.5vl or llava) and send again.' : err);
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = '', looped = false;
@@ -1606,28 +1793,30 @@ async function runAssistant(c) {
         // Thinking that keeps repeating itself never recovers: stop the reply instead of filling the context.
         if (looping(msg.thinking || splitThink(msg.content).think)) {
           looped = true;
-          await reader.cancel().catch(() => {});
+          await reader.cancel().catch(() => {}); stopReply(msg.rid);
           msg.error = 'the model kept repeating the same thinking, so Lumi stopped the reply. Another model may do better.';
           break;
         }
         if (j.done) {
-          const tps = j.eval_count && j.eval_duration ? (j.eval_count / (j.eval_duration / 1e9)).toFixed(1) : null;
-          msg.stats = j.lumi_blocked ? 'Held by a content check'
-            : [`${j.eval_count || 0} tokens`, tps && `${tps} tok/s`, j.total_duration && `${(j.total_duration / 1e9).toFixed(1)}s`,
-              j.done_reason === 'length' && `stopped at the ${fmtK(REPLY_CAP)} token limit`].filter(Boolean).join(' · ');
-          // Real context size = prompt tokens + this reply. Remember it (and our estimate) for the meter.
-          c.ctxTokens = (j.prompt_eval_count || 0) + (j.eval_count || 0);
-          c.ctxEst = sentEst + estimateTokens(splitThink(msg.content).rest);
-          c.ctxMsgs = c.messages.length;
-          c.genTokens = (c.genTokens || 0) + (j.eval_count || 0);
+          finish(j); complete = true;
         }
         paint();
       }
     }
+    if (!complete && !looped) throw new TypeError('The connection closed before the reply was done.');
   } catch (e) {
-    if (e.name === 'AbortError') msg.stats = 'stopped';
-    else msg.error = e.message;
+    try {
+      if (e.name === 'AbortError') throw e;
+      const late = asked && e instanceof TypeError ? await pickUpReply(msg.rid, chatAbort.signal, r => { msg.content = r.content; msg.thinking = r.thinking; paint(); }) : null;
+      if (!late) throw e;
+      if (late.state === 'error') throw new Error(late.error);
+      if (late.state === 'done') finish(late.end); else msg.stats = 'stopped';
+    } catch (e2) {
+      if (e2.name === 'AbortError') { msg.stats = 'stopped'; stopReply(msg.rid); }
+      else msg.error = e2.message;
+    }
   } finally {
+    delete msg.live;
     chatAbort = null; streamingConvId = null; finished = true;
     announce(msg.error ? 'The reply failed' : msg.stats === 'stopped' ? 'Reply stopped' : 'Reply finished');
     $('#sendBtn').hidden = false; $('#stopBtn').hidden = true;
@@ -1635,7 +1824,7 @@ async function runAssistant(c) {
     const node = liveNode();
     if (node) node.replaceWith(msgEl(msg, c.messages.indexOf(msg), c));
     renderConvList(); updateCtxMeter();
-    if (currentId === c.id) promptEl.focus();
+    if (currentId === c.id && !onTouch()) promptEl.focus();
     if (!msg.error && msg.content) autoTitle(c);
   }
 }
@@ -1679,13 +1868,13 @@ $('#exportChat').onclick = () => {
 
 // ---- /img inside chat
 async function chatImage(c, prompt) {
-  const m = { role: 'image', content: prompt, status: 'pending', urls: [] };
+  const m = { role: 'image', content: prompt, status: 'pending', urls: [], rid: uid() };
   c.messages.push(m); c.updated = Date.now(); saveConvs();
   renderConvList(); renderMessages();
   const el = () => msgNode(c.messages.indexOf(m));
   try {
     // /img always creates a new image, whatever mode the Images tab was left in.
-    const res = await generateImages({ ...readImageForm(), mode: 'create', prompt }, txt => {
+    const res = await generateImages({ ...readImageForm(), mode: 'create', prompt, watch: { view: 'chat', chat: { id: c.id, rid: m.rid } }, onJob: id => { m.job = id; saveConvs(); } }, txt => {
       m.progress = txt; if (currentId === c.id && el()) fillMsg(el(), m);
     });
     Object.assign(m, { status: 'done', urls: res.images.map(x => x.url), seed: res.seed, secs: res.secs });
@@ -1750,7 +1939,7 @@ const RECIPES = {
     note: 'Adds NoobAI\u2019s quality tags (masterpiece, best quality, newest) to the start of your prompt. Standard and v-prediction files both work: see Fine-tune.' },
   [SD15]: { label: 'Checkpoint: SD 1.5', family: 'sd15', kind: 'ckpt', tag: 'sd15', guess: /sd[-_ ]?v?1[-_.]?5|sd15/i, small: true,
     d: { steps: 25, cfg: 7, sampler: 'dpmpp_2m', scheduler: 'karras' },
-    note: 'SD 1.5 models draw best at 512 to 768 pixels, so Lumi picks a small size. SDXL LoRAs don\u2019t work with them.' },
+    note: 'SD 1.5 models draw best at 512 to 768 pixels, so Lumi selects a small size. SDXL LoRAs don\u2019t work with them.' },
   [SD35]: { label: 'Checkpoint: SD 3.5 Medium', family: 'sd35', kind: 'ckpt', tag: 'sd35', guess: /sd[-_ ]?3[._]?5|sd35/i, best: /medium/i, latent: 'sd3', te3: true,
     d: { steps: 28, cfg: 4.5, sampler: 'euler', scheduler: 'sgm_uniform' },
     note: 'SD 3.5 Medium reads plain sentences. A file without its own text readers uses clip_g, clip_l and t5xxl from ComfyUI\u2019s text_encoders folder.' },
@@ -1810,15 +1999,15 @@ function imgModelBlock() {
   if ($('#wfSelect').value !== QWEN || !f || /qwen[\s_-]*image[\s_-]*2[._]?1/i.test(f)) return '';
   const name = f.split(/[\\/]/).pop().replace(/\.(safetensors|gguf|ckpt|pt|pth|bin)$/i, '');
   return imgMode === 'edit'
-    ? `${name} can't edit pictures. Editing needs a Qwen Image 2.1 image model: pick one under Look, Image model.`
-    : `${name} doesn't work with the Qwen Image 2.1 recipe. Pick a Qwen Image 2.1 file under Look, Image model, or pick another recipe.`;
+    ? `${name} can't edit pictures. Editing needs a Qwen Image 2.1 image model. Choose one under Model, Image model.`
+    : `${name} doesn't work with the Qwen Image 2.1 workflow. Choose a Qwen Image 2.1 file under Model, Image model, or choose another workflow.`;
 }
 // The same for FLUX.1, Kontext, Chroma and Z-Image: only when the file's name clearly belongs to another recipe.
 function unetModelBlock() {
   const wf = $('#wfSelect').value, f = $('#uUnet').value, r = RECIPES[wf];
   if (!f || r.guess.test(f)) return '';
   const other = /qwen[\s_-]*image/i.test(f) ? 'Qwen Image' : Object.values(RECIPES).find(o => o.kind === 'unet' && o !== r && o.guess.test(f))?.label;
-  return other ? `This looks like a ${other} file, which doesn't work with the ${r.label} recipe. Pick a ${r.label} file under Look, Image model, or pick another recipe.` : '';
+  return other ? `This looks like a ${other} file, which doesn't work with the ${r.label} workflow. Choose a ${r.label} file under Model, Image model, or choose another workflow.` : '';
 }
 function updateImgModelCheck() {
   try {   // can run once before the Images state further down is set up: then it just waits for the next call
@@ -2087,7 +2276,7 @@ $('#imgPrompt').addEventListener('input', () => { clearTimeout(saveImgForm.t); s
 let imgPresets = LS.get('imgPresets', []);
 const PRESET_SKIP = ['imgPrompt', 'seed'];   // prompt is opt-in; seed is per-image
 function renderPresets(selId = $('#presetSel').value) {
-  $('#presetSel').innerHTML = '<option value="">Pick a preset</option>' +
+  $('#presetSel').innerHTML = '<option value="">Choose a preset</option>' +
     imgPresets.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
   $('#presetSel').value = imgPresets.some(p => p.id === selId) ? selId : '';
   const has = !!$('#presetSel').value;
@@ -2349,7 +2538,7 @@ function renderEditRefs() {
   box.innerHTML = refs.map((r, i) => `
     <div class="ref"><img src="${esc(r.url)}" data-full="${esc(r.url)}" alt="Reference image"><span class="tag">${edit && i === 0 ? 'edit' : namesRefs() ? '&lt;image' + (i + 1) + '&gt;' : 'ref'}</span>
     <button data-rmref="${i}" title="Remove" data-asset="A013">Remove</button></div>`).join('') +
-    (refs.length < MAX_REFS ? `<div class="ref add" id="addRef">${refs.length ? 'Add reference image' : edit ? 'Drop, paste or click to add the image to edit' : 'Drop, paste or click to add a reference image'}</div>` : '');
+    (refs.length < MAX_REFS ? `<div class="ref add" id="addRef"${onTouch() ? '' : ' title="Click, drop or paste an image"'}>${refs.length ? 'Add reference image' : edit ? 'Add image to edit' : 'Add reference image'}</div>` : '');
   const add = $('#addRef');
   if (add) {
     add.onclick = () => $('#editFile').click();
@@ -2406,7 +2595,16 @@ function setImgMode(mode) {
   saveImgForm();
   updateImgModelCheck();
 }
-$('#imgMode').onclick = e => { const b = e.target.closest('[data-mode]'); if (b) setImgMode(b.dataset.mode); };
+$('#imgMode').onclick = e => {
+  if (e.target.closest('#imgGalTab')) return showPhoneGallery(true);
+  const b = e.target.closest('[data-mode]'); if (b) { showPhoneGallery(false); setImgMode(b.dataset.mode); }
+};
+/** Phone widths: Create, Edit image and Gallery take turns, so your pictures aren't below every setting. */
+function showPhoneGallery(on) {
+  $('.img-layout').classList.toggle('gallery-only', on);
+  $('#imgGalTab').classList.toggle('active', on); $('#imgGalTab').setAttribute('aria-pressed', String(on));
+  if (on) $('.img-layout').scrollTop = 0;
+}
 
 const TEXT_KEYS = ['text', 'prompt', 'text_g', 'text_l', 'clip_l', 't5xxl'];
 function textNodeFrom(g, link, depth = 0) {
@@ -2544,7 +2742,7 @@ function renderLoraRows() {
   }).join('') + (mixed ? '<small class="lora-mix">These LoRAs were made for different model types, so they may not mix well.</small>' : '');
   $('#loraAdd').innerHTML = '<option value="">Add a LoRA…</option>' + allLoras.filter(n => !imgLoras.some(l => l.name === n))
     .map(n => { const m = loraMeta(n); return `<option value="${esc(n)}">${esc(n.replace(/\.safetensors$/, ''))}${m ? ` · ${MODEL_TYPES[m.family]?.short || 'SDXL'}` : ''}</option>`; }).join('');
-  if (!allLoras.length) $('#loraAdd').innerHTML = (!comfy.samplers.length ? '<option value="">LoRAs show up once ComfyUI is running</option>' : '<option value="">No LoRAs yet: make one in the LoRA tab</option>');
+  if (!allLoras.length) $('#loraAdd').innerHTML = (!comfy.samplers.length ? '<option value="">Start ComfyUI to see LoRAs</option>' : '<option value="">No LoRAs. Train one in the LoRA tab</option>');
 }
 $('#loraAdd').onchange = e => {
   if (!e.target.value) return;
@@ -2575,6 +2773,9 @@ $('#loraRows').addEventListener('click', e => {
 });
 
 /** Queue a job in ComfyUI and wait for its images. onStatus(text) gets progress text. */
+const imageTag = p => p.mode === 'edit' ? (p.wf === KONTEXT ? 'kontext-edit' : 'edit') : RECIPES[p.wf]?.tag || 'custom';
+const imageModelName = p => p.mode === 'edit' ? `${p.wf === KONTEXT ? 'FLUX.1 Kontext' : 'Qwen Image 2.1'} edit` : p.wf === QWEN ? 'Qwen Image 2.1'
+  : isCkptWf(p.wf) ? $('#ckpt').value : isUnetWf(p.wf) ? RECIPES[p.wf].label : (workflows.find(w => w.id === p.wf)?.name || 'workflow');
 async function generateImages(p, onStatus = () => {}) {
   if (!p.prompt) throw new Error('Write a prompt first, then press Generate.');
   const seed = Number.isFinite(p.seed) && p.seed >= 0 ? p.seed : Math.floor(Math.random() * 2 ** 48);
@@ -2582,7 +2783,7 @@ async function generateImages(p, onStatus = () => {}) {
   let graph;
   const needFiles = () => {
     const f = p.files || {}, r = RECIPES[p.wf];
-    if (!f.unet || !f.clip1 || (r.files.clip2 && !f.clip2) || !f.vae) throw new Error("Pick the image model, text readers and colour decoder under Look. If those lists are empty, ComfyUI isn't running yet, or the files aren't in its models folders.");
+    if (!f.unet || !f.clip1 || (r.files.clip2 && !f.clip2) || !f.vae) throw new Error("Choose the image model, text readers and colour decoder under Model. If those lists are empty, ComfyUI isn't running yet, or the files aren't in its models folders.");
   };
   if (p.mode === 'edit' && p.wf === KONTEXT) {
     if (!p.refs?.length) throw new Error('Add the picture you want to edit first.');
@@ -2590,17 +2791,17 @@ async function generateImages(p, onStatus = () => {}) {
     graph = kontextGraph(p);
   } else if (p.mode === 'edit') {
     if (!p.refs?.length) throw new Error('Add the picture you want to edit first.');
-    if (!p.unet || !p.clip || !p.vae) throw new Error("Pick the image model, text reader and colour decoder under Look. If those lists are empty, ComfyUI isn't running yet.");
+    if (!p.unet || !p.clip || !p.vae) throw new Error("Choose the image model, text reader and colour decoder under Model. If those lists are empty, ComfyUI isn't running yet.");
     graph = qwenEditGraph(p);
   } else if (isUnetWf(p.wf)) {
     needFiles();
     graph = p.wf === KONTEXT ? kontextGraph(p) : unetGraph(p);
   } else if (p.wf === QWEN) {
-    if (!p.unet || !p.clip || !p.vae) throw new Error("Pick the image model, text reader and colour decoder under Look. If those lists are empty, ComfyUI isn't running yet.");
+    if (!p.unet || !p.clip || !p.vae) throw new Error("Choose the image model, text reader and colour decoder under Model. If those lists are empty, ComfyUI isn't running yet.");
     graph = qwenGraph(p);
     if (p.refs?.length) addQwenRefs(graph, p.refs);   // a new picture at the chosen size; the references only guide it
   } else if (isCkptWf(p.wf)) {
-    if (!p.ckpt) throw new Error('No art model (checkpoint) is picked. If the list is empty, start ComfyUI and put a model in its models/checkpoints folder.');
+    if (!p.ckpt) throw new Error('No art model (checkpoint) is selected. If the list is empty, start ComfyUI and put a model in its models/checkpoints folder.');
     if (RECIPES[p.wf].pred && !['v', 'eps'].includes(p.pred)) p.pred = await ckptPrediction(p.ckpt) === 'v' ? 'v' : null;   // Auto
     if (RECIPES[p.wf].te3 && (await ckptInfo(p.ckpt))?.text_encoders === false) {
       const c = comfy.clips || [], find = (...res) => res.map(re => c.find(x => re.test(x))).find(Boolean);
@@ -2610,31 +2811,37 @@ async function generateImages(p, onStatus = () => {}) {
     graph = builtinGraph(p);
   } else {
     const w = workflows.find(x => x.id === p.wf);
-    if (!w) throw new Error('This workflow isn\'t here any more. Pick another recipe under Look.');
+    if (!w) throw new Error('This workflow isn\'t here any more. Choose another workflow under Model.');
     graph = customGraph(w.graph, p);
   }
   if (p.loras?.length) applyLoras(graph, p.loras);
   if (p.unload) {
-    onStatus('Making room on the GPU (the chat model takes a nap)…');
+    onStatus('Freeing graphics memory…');
     await unloadOllama();
     LS.set('comfyHoldsGpu', true);
   }
-  onStatus('Sending your idea to ComfyUI…');
+  onStatus('Sending the prompt to ComfyUI…');
   const t0 = Date.now();
   const q = await api('/comfy/prompt', { json: { prompt: graph, client_id: clientId } });
   const id = q.prompt_id;
+  p.onJob?.(id);
+  if (!p.noSave || p.watch?.persona) {   // the server saves it too, in case this page is closed or a phone drops its connection
+    await flushSync();
+    await api('/api/image/watch', { json: { id, tag: imageTag(p), label: p.prompt.slice(0, 80), ...p.watch,
+      entry: { prompt: p.prompt, negative: p.negative, seed, w: p.width, h: p.height, model: imageModelName(p), mode: p.mode } } }).catch(() => {});
+  }
   const job = { promptId: id, cancelled: false };
   imgJob = job;
   for (let n = 0; ; n++) {
     await sleep(n < 5 ? 400 : 900);
     if (job.cancelled) throw new Error('Cancelled');
-    const h = await api('/comfy/history/' + id);
+    const h = await apiPatient('/comfy/history/' + id);
     const entry = h[id];
     if (entry) {
       const st = entry.status || {};
       if (st.status_str === 'error') {
         const em = (st.messages || []).find(x => x[0] === 'execution_error')?.[1];
-        throw new Error(em ? `${em.node_type}: ${em.exception_message}` : 'ComfyUI hit a problem and stopped. Check its log, then try again.');
+        throw new Error(em ? `${em.node_type}: ${em.exception_message}` : 'ComfyUI stopped because of an error. Check its log, then try again.');
       }
       if (st.completed === false && st.status_str !== 'success') continue;
       const all = [];
@@ -2643,14 +2850,13 @@ async function generateImages(p, onStatus = () => {}) {
       if (imgJob === job) imgJob = null;
       if (p.noSave) {   // previews only (e.g. LoRA comparison grid), served straight from ComfyUI's temp folder
         const images = all.map(im => ({ url: `/comfy/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder || '')}&type=${im.type}` }));
-        return { images, seed, prompt: p.prompt, secs: ((Date.now() - t0) / 1000).toFixed(1) };
+        return { images, seed, prompt: p.prompt, promptId: id, secs: ((Date.now() - t0) / 1000).toFixed(1) };
       }
       // ComfyUI only previews (temp folder); the app's server saves each image into your output folder.
       onStatus('Saving to your folder…');
-      const tag = p.mode === 'edit' ? (p.wf === KONTEXT ? 'kontext-edit' : 'edit') : RECIPES[p.wf]?.tag || 'custom';
       const images = [];
       for (const im of all) {
-        const s = await api('/api/save', { json: { filename: im.filename, subfolder: im.subfolder || '', type: im.type, tag } });
+        const s = await apiPatient('/api/save', { json: { filename: im.filename, subfolder: im.subfolder || '', type: im.type, tag: imageTag(p), prompt_id: id } });
         images.push({ url: s.url, fileId: s.id, path: s.path });
       }
       setAwayNote('img', images.length > 1 ? `${images.length} pictures ready` : 'Picture ready');
@@ -2662,9 +2868,9 @@ async function generateImages(p, onStatus = () => {}) {
         const qs = await api('/comfy/queue');
         const running = (qs.queue_running || []).some(x => x[1] === id);
         const pos = (qs.queue_pending || []).sort((a, b) => a[0] - b[0]).findIndex(x => x[1] === id);
-        onStatus(running ? `Painting… ${secs}s` : pos >= 0 ? `Waiting in line (#${pos + 1})… ${secs}s` : `Painting… ${secs}s`);
-      } catch { onStatus(`Painting… ${secs}s`); }
-    } else onStatus(`Painting… ${secs}s`);
+        onStatus(running ? `Drawing… ${secs}s` : pos >= 0 ? `Queued (position ${pos + 1})… ${secs}s` : `Drawing… ${secs}s`);
+      } catch { onStatus(`Drawing… ${secs}s`); }
+    } else onStatus(`Drawing… ${secs}s`);
   }
 }
 
@@ -2684,7 +2890,7 @@ $('#genBtn').onclick = async () => {
   const btn = $('#genBtn'), status = $('#genStatus');
   btn.textContent = 'Cancel'; btn.classList.replace('primary', 'danger');
   const ph = document.createElement('div'); ph.className = 'gitem pending';
-  ph.innerHTML = '<div><span class="lamp working" aria-hidden="true"></span><span class="ph-text">Getting ready…</span></div>';
+  ph.innerHTML = '<div><span class="lamp working" aria-hidden="true"></span><span class="ph-text">Preparing…</span></div>';
   $('#gallery').prepend(ph);
   try {
     const res = await generateImages(p, t => { status.textContent = t; $('.ph-text', ph).textContent = t; });
@@ -2692,7 +2898,7 @@ $('#genBtn').onclick = async () => {
     status.textContent = `Done in ${res.secs}s · seed ${res.seed}`;
     if (phoneWidth.matches) {
       const go = document.createElement('button'); go.type = 'button'; go.className = 'btn tiny'; go.textContent = 'View result';
-      go.onclick = () => $('#gallery .gitem')?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      go.onclick = () => { showPhoneGallery(true); $('#gallery .gitem')?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); };
       status.append(' ', go);
     }
   } catch (e) {
@@ -2709,10 +2915,10 @@ $('#genBtn').onclick = async () => {
 $('#imgPrompt').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#genBtn').click(); });
 
 function addToGallery(res) {
-  const wfName = res.mode === 'edit' ? `${res.wf === KONTEXT ? 'FLUX.1 Kontext' : 'Qwen Image 2.1'} edit` : res.wf === QWEN ? 'Qwen Image 2.1'
-    : isCkptWf(res.wf) ? $('#ckpt').value : isUnetWf(res.wf) ? RECIPES[res.wf].label : (workflows.find(w => w.id === res.wf)?.name || 'workflow');
+  const wfName = imageModelName(res);
   for (const im of res.images.slice().reverse()) {
-    gallery.unshift({ id: uid(), url: im.url, fileId: im.fileId, path: im.path, prompt: res.prompt, negative: res.negative, seed: res.seed, w: res.width, h: res.height, model: wfName, mode: res.mode, time: Date.now() });
+    if (gallery.some(g => g.fileId && g.fileId === im.fileId)) continue;   // the server filed it already
+    gallery.unshift({ id: im.fileId || uid(), url: im.url, fileId: im.fileId, path: im.path, prompt: res.prompt, negative: res.negative, seed: res.seed, w: res.width, h: res.height, model: wfName, mode: res.mode, time: Date.now() });
   }
   gallery = gallery.slice(0, 1000);
   LS.set('gallery', gallery);
@@ -2742,7 +2948,7 @@ function renderGallery() {
         </div>
       </div>
     </div>`).join('') || `<div class="gallery-empty">
-      <p><span class="lamp" aria-hidden="true"></span>Your gallery is waiting for its first picture.</p><p>Write a prompt and press Generate. Only pictures Lumi made show up here; your other files are never touched.</p></div>`;
+      <p><span class="lamp" aria-hidden="true"></span>No pictures yet.</p><p>Write a prompt and press Generate. Only pictures made in Lumi appear here.</p></div>`;
   pend.forEach(p => $('#gallery').prepend(p));
   if (pend.length) $('.gallery-empty')?.remove();
   $('#galleryMenu').hidden = !gallery.length;   // nothing to delete yet
@@ -2796,6 +3002,7 @@ $('#gallery').onclick = async e => {
   const b = e.target.closest('[data-g]'); if (!b) return;
   const g = gallery.find(x => x.id === b.closest('.gitem').dataset.id); if (!g) return;
   if (b.dataset.g === 'open') { window.open(g.url, '_blank'); return; }
+  if (['reuse', 'edit', 'ref'].includes(b.dataset.g)) showPhoneGallery(false);
   if (b.dataset.g === 'reuse') {
     $('#imgPrompt').value = g.prompt; $('#imgNeg').value = g.negative || ''; $('#seed').value = g.seed;
     const preset = `${g.w}x${g.h}`;
@@ -2976,7 +3183,7 @@ $('#outDir').addEventListener('keydown', e => { if (e.key === 'Enter') setOutput
 $('#resetSettings').onclick = () => {
   const before = structuredClone(settings);
   settings = { ...structuredClone(DEFAULT_SETTINGS), you: before.you, setupDone: before.setupDone }; LS.set('settings', settings); fillSettingsForm();
-  toast("Chat settings and chat modes are back to how Lumi came. Your name, your picture and the picture folder didn't change.", { action: { label: 'Undo', fn: () => {
+  toast("Chat settings and chat modes were reset to their defaults. Your name, your picture and the picture folder didn't change.", { action: { label: 'Undo', fn: () => {
     settings = before; LS.set('settings', settings); fillSettingsForm();
   } } });
 };
@@ -2985,10 +3192,54 @@ $('#resetSettings').onclick = () => {
 let lbNav = null;   // { list: [{src, info, extra}], index } when browsing the gallery
 let lbExtra = '';   // extra HTML for the side panel (e.g. the AI review of a training image), shown above the settings
 let lbReturnFocus = null;
+let lbLoad = null, lbRest = 0;   // the picture being shown: { src, full }; a timer for its full-size file
+const lbReady = new Set();       // neighbours already fetched
+/** Show a picture. The last one is never left on screen. A phone first gets the small copy it already has, then one that
+    fills its screen, then (when you stay or zoom in) the full file. */
+async function lbShow(src) {
+  const im = lbImg(), mine = lbLoad = { src, full: null }, view = pageImg(src);
+  clearTimeout(lbRest);
+  im.classList.add('waiting');
+  if (view === src) mine.full = lbPut(src);
+  else if (!lbReady.has(view)) {
+    const here = $$('img[data-full]').find(x => x.dataset.full === src && x.complete && x.naturalWidth);
+    await lbPut(here?.getAttribute('src') || sizedImg(src, 512), true);
+    if (lbLoad !== mine || mine.full) return;
+  }
+  const shown = await (mine.full || lbPut(view));
+  if (lbLoad !== mine) return;
+  if (!shown) $('#lightbox .lb-info').textContent = 'The picture didn\'t load. Check the connection, then open it again.';
+  lbRest = setTimeout(lbFull, 1000);
+  for (const d of [1, -1]) {   // the next and previous ones, so stepping is quick
+    const n = lbNav?.list[lbNav.index + d]?.src, u = n && pageImg(n);
+    if (!u || lbReady.has(u) || sizedImg(n, 1) === n) continue;
+    const p = new Image(); p.onload = () => lbReady.add(u); p.src = u;
+  }
+}
+/** Load an address into the viewer; what is there stays until it arrives. small: stretch it to the size the picture will have. */
+function lbPut(url, small = false) {
+  const im = lbImg(), mine = lbLoad;
+  return new Promise(done => {
+    im.onload = im.onerror = e => {
+      if (lbLoad !== mine) return;
+      const good = e.type === 'load';
+      if (good) {
+        im.classList.remove('waiting'); im.style.width = '';
+        if (small) { const c = getComputedStyle(im); im.style.width = Math.min(parseFloat(c.maxWidth), parseFloat(c.maxHeight) * im.naturalWidth / im.naturalHeight) + 'px'; }
+        lbZoomApply();
+      }
+      done(good);
+    };
+    im.src = url;
+  });
+}
+const lbFull = () => lbLoad && (lbLoad.full ||= lbPut(lbLoad.src));
 function closeLightbox() {
   const lb = $('#lightbox');
   if (lb.hidden) return;
   lb.hidden = true; lbNav = null; lbExtra = '';
+  lbLoad = null; clearTimeout(lbRest); lbPts.clear(); lbDragEnd();
+  lbImg().removeAttribute('src'); lbImg().style.width = '';
   const panel = $('.lb-details', lb); panel.hidden = true; panel.innerHTML = '';   // next open starts clean
   if (lbReturnFocus && document.contains(lbReturnFocus)) lbReturnFocus.focus({ preventScroll: true });
   lbReturnFocus = null;
@@ -2996,10 +3247,11 @@ function closeLightbox() {
 function openLightbox(src, info, nav, extra = '') {
   const lb = $('#lightbox');
   if (lb.hidden) { lbReturnFocus = document.activeElement; lb.hidden = false; lb.focus({ preventScroll: true }); }   // modal: focus moves in, and back on close
-  $('img', lb).src = src; $('.lb-info', lb).textContent = info || '';
+  $('.lb-info', lb).textContent = info || '';
   lbExtra = extra || '';
   lbZoomReset();
   if (nav !== undefined) lbNav = nav && nav.index >= 0 && nav.list.length > 1 ? nav : null;
+  lbShow(src);
   const multi = !!lbNav;
   $$('.lb-nav', lb).forEach(b => { b.hidden = !multi; });
   $('.lb-count', lb).hidden = !multi;
@@ -3030,7 +3282,7 @@ let lbInfo = null;   // settings of the image in the lightbox
 async function showImageSettings(src, panel) {
   let i;
   try { i = await api('/api/imginfo?src=' + encodeURIComponent(src)); } catch { i = null; }
-  if ($('#lightbox img').getAttribute('src') !== src) return;   // already moved on to another picture
+  if (lbLoad?.src !== src) return;   // already moved on to another picture
   if (!i?.found) { panel.innerHTML = lbExtra; panel.hidden = !lbExtra; panel.classList.remove('loading'); return; }
   lbInfo = i;
   $('#lightbox .lb-info').textContent = '';
@@ -3057,6 +3309,7 @@ async function showImageSettings(src, panel) {
 const UNET_RECIPE = { flux_dev: FLUX_DEV, flux_schnell: FLUX_SCHNELL, kontext: KONTEXT, chroma: CHROMA, zimage: ZIMAGE, zimage_turbo: ZTURBO };   // as the server reads them
 function useImageSettings(i) {
   showView('image');
+  showPhoneGallery(false);
   if (i.mode === 'edit' && imgMode !== 'edit') setImgMode('edit');
   if (i.mode !== 'edit' && imgMode === 'edit') setImgMode('create');
   const m = i.models || {};
@@ -3096,8 +3349,9 @@ function useImageSettings(i) {
   LS.set('imgLoras', imgLoras);
   renderLoraRows(); updateNegHint(); saveImgForm();
 }
-// ---- zoom: wheel / + − / double-click to zoom (toward the pointer), drag to move around
-const lbZ = { s: 1, x: 0, y: 0, drag: null, moved: false };
+// ---- zoom: wheel / + − / double-click or double-tap / two fingers to zoom (toward that point), drag to move around
+const lbZ = { s: 1, x: 0, y: 0, drag: null, pinch: null, moved: false, tap: null };
+const lbPts = new Map();   // fingers (or the mouse button) that are down: id -> { x, y }
 const lbImg = () => $('#lightbox img');
 function lbZoomMax() {   // at least 8×, and enough to see the real pixels at 2× of 1:1
   const im = lbImg(); return Math.max(8, im.naturalWidth && im.offsetWidth ? 2 * im.naturalWidth / im.offsetWidth : 8);
@@ -3111,6 +3365,7 @@ function lbZoomApply() {
   }
   im.style.transform = lbZ.s === 1 ? '' : `translate(${lbZ.x}px, ${lbZ.y}px) scale(${lbZ.s})`;
   lb.classList.toggle('zoomed', lbZ.s > 1);
+  if (lbZ.s > 1) lbFull();
   const real = im.naturalWidth && im.offsetWidth ? lbZ.s * im.offsetWidth / im.naturalWidth : 0;
   $('.lb-zpct', lb).textContent = real ? Math.round(real * 100) + '%' : lbZ.s.toFixed(1) + '×';
   $('[data-lbz="fit"]', lb).setAttribute('aria-pressed', String(lbZ.s === 1));
@@ -3131,34 +3386,62 @@ $('#lightbox').addEventListener('wheel', e => {
   e.preventDefault();
   lbZoomTo(lbZ.s * Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015)), e.clientX, e.clientY);
 }, { passive: false });
-lbImg().addEventListener('dblclick', e => { lbZ.s > 1 ? lbZoomReset() : lbZoomTo(Math.max(2, lbReal()), e.clientX, e.clientY); });
-lbImg().addEventListener('pointerdown', e => {
-  lbZ.moved = false;
-  if (lbZ.s <= 1 || e.button !== 0) return;
-  e.preventDefault(); lbImg().setPointerCapture(e.pointerId);
-  lbZ.drag = { px: e.clientX, py: e.clientY, x: lbZ.x, y: lbZ.y };
-  $('#lightbox').classList.add('dragging');
+const lbTwice = (x, y) => { lbZ.s > 1 ? lbZoomReset() : lbZoomTo(Math.max(2, lbReal()), x, y); };
+let lbTouch = false;
+lbImg().addEventListener('dblclick', e => { if (!lbTouch) lbTwice(e.clientX, e.clientY); });   // double-taps are counted below: not every phone sends this
+const lbDragStart = p => { lbZ.drag = { px: p.x, py: p.y, x: lbZ.x, y: lbZ.y }; $('#lightbox').classList.add('dragging'); };
+const lbDragEnd = () => { lbZ.drag = lbZ.pinch = null; $('#lightbox').classList.remove('dragging'); };
+const lbPair = () => { const [a, b] = [...lbPts.values()]; return { d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+$('#lightbox').addEventListener('pointerdown', e => {
+  if (!lbPts.size) lbZ.moved = false;
+  lbTouch = e.pointerType === 'touch';
+  if (e.button !== 0 || e.target.closest('button, .lb-details, .lb-zoom') || !lbTouch && e.target !== lbImg()) return;
+  lbPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (lbPts.size === 2) {   // two fingers, anywhere on the screen
+    lbZ.moved = true; lbZ.drag = null; lbZ.tap = null;
+    $('#lightbox .lb-wrap').scrollTop = 0; $('#lightbox').classList.add('dragging');
+    lbZ.pinch = { ...lbPair(), s: lbZ.s };
+  } else if (lbPts.size === 1 && lbZ.s > 1) {
+    e.preventDefault(); if (!lbTouch) lbImg().setPointerCapture(e.pointerId);
+    lbDragStart(lbPts.get(e.pointerId));
+  }
 });
-lbImg().addEventListener('pointermove', e => {
-  const d = lbZ.drag; if (!d) return;
-  if (Math.abs(e.clientX - d.px) + Math.abs(e.clientY - d.py) > 3) lbZ.moved = true;
-  lbZ.x = d.x + e.clientX - d.px; lbZ.y = d.y + e.clientY - d.py; lbZoomApply();
+$('#lightbox').addEventListener('pointermove', e => {
+  if (!lbPts.has(e.pointerId)) return;
+  lbPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const p = lbZ.pinch, d = lbZ.drag;
+  if (p && lbPts.size === 2) {
+    const n = lbPair();
+    lbZ.x += n.x - p.x; lbZ.y += n.y - p.y; p.x = n.x; p.y = n.y; lbZoomApply();
+    lbZoomTo(p.s * n.d / p.d, n.x, n.y);
+  } else if (d) {
+    if (Math.abs(e.clientX - d.px) + Math.abs(e.clientY - d.py) > 3) lbZ.moved = true;
+    lbZ.x = d.x + e.clientX - d.px; lbZ.y = d.y + e.clientY - d.py; lbZoomApply();
+  }
 });
-const lbDragEnd = () => { lbZ.drag = null; $('#lightbox').classList.remove('dragging'); };
-lbImg().addEventListener('pointerup', lbDragEnd);
-lbImg().addEventListener('pointercancel', lbDragEnd);
-lbImg().addEventListener('load', lbZoomApply);   // the % depends on the picture's real size
+const lbUp = e => {
+  if (!lbPts.delete(e.pointerId)) return;
+  const pinched = !!lbZ.pinch;
+  if (lbPts.size < 2) lbDragEnd();
+  if (pinched && lbZ.s < 1.05) lbZoomReset();
+  if (pinched && lbPts.size === 1 && lbZ.s > 1) lbDragStart([...lbPts.values()][0]);   // the finger still down moves the picture
+  if (e.type !== 'pointerup' || !lbTouch || pinched || lbZ.moved || lbPts.size || e.target !== lbImg()) return;
+  const t = lbZ.tap; lbZ.tap = { at: e.timeStamp, x: e.clientX, y: e.clientY };
+  if (t && e.timeStamp - t.at < 320 && Math.hypot(t.x - e.clientX, t.y - e.clientY) < 30) { lbZ.tap = null; lbTwice(e.clientX, e.clientY); }
+};
+$('#lightbox').addEventListener('pointerup', lbUp);
+$('#lightbox').addEventListener('pointercancel', lbUp);
 
 $('#lightbox').onclick = e => {
   const z = e.target.closest('[data-lbz]');
   if (z) {
     const k = z.dataset.lbz;
     if (k === 'in') lbZoomTo(lbZ.s * 1.5); else if (k === 'out') lbZoomTo(lbZ.s / 1.5);
-    else if (k === 'real') lbZoomTo(lbReal()); else lbZoomReset();
+    else if (k === 'real') Promise.resolve(lbFull()).then(() => { if (lbLoad) lbZoomTo(lbReal()); }); else lbZoomReset();
     return;
   }
   if (e.target.closest('.lb-zoom')) return;
-  if (e.target === lbImg()) return;   // clicking the picture never closes it (double-click zooms, drag moves)
+  if (e.target === lbImg() || lbZ.moved && !e.target.closest('button')) return;   // clicking the picture never closes it (double-click zooms, drag moves)
   const nav = e.target.closest('[data-lbnav]');
   if (nav) { if (!nav.disabled) lbStep(+nav.dataset.lbnav); return; }   // arrows don't close the viewer
   const b = e.target.closest('[data-lb]');
@@ -3285,8 +3568,10 @@ function trackKeyboard() {
   document.documentElement.style.setProperty('--kb', (kb ? covered : 0) + 'px');
   if (kb && covered) scrollTo(0, 0);   // iOS scrolls the page to show the field; #app already moved it
 }
-document.addEventListener('focusin', trackKeyboard);
-document.addEventListener('focusout', () => setTimeout(trackKeyboard, 0));
+// Not at once: the tab bar coming back would move a button from under the finger that is tapping it.
+const trackSoon = () => setTimeout(trackKeyboard, 150);
+document.addEventListener('focusin', trackSoon);
+document.addEventListener('focusout', trackSoon);
 window.visualViewport?.addEventListener('resize', trackKeyboard);
 
 // ==== Dropped files

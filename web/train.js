@@ -141,7 +141,7 @@ const TEACH = {
     teach: 'a character',
     tip: 'Character: different <b>angles, outfits, expressions and backgrounds</b>. Mostly the subject, not crowds.',
     focus: 'the subject shown clearly and consistently — face, features and defining details',
-    help: m => `Captions start with <b>${esc(m.trigger)}, ${esc(m.classword)}</b> and describe everything that <i>changes</i> between pictures (pose, outfit, background, art style), but not the ${esc(m.classword)}'s permanent look, so that gets attached to the trigger word.`,
+    help: m => `Captions start with <b>${esc([m.trigger, m.classword].filter(Boolean).join(', '))}</b> and describe everything that <i>changes</i> between pictures (pose, outfit, background, art style), but not the ${esc(m.classword || 'subject')}'s permanent look, so that gets attached to the trigger word.`,
     cap: (t, c, f) => `You write training captions for an image-generation LoRA that learns one specific ${c}.
 Write ONE caption for the image ${f.how}. Start EXACTLY with "${t}, ${c}" and continue naturally from there.
 Describe: pose and action, clothing or accessories that could change, expression, camera framing (close-up, full body…), setting/background and lighting.
@@ -188,7 +188,7 @@ ${CAP_ART}
 Do NOT describe the outfit's own design (cut, colours, patterns, fabric, trims, matching accessories) — the trigger word must learn those.
 ${CAP_END}`,
     test: () => personScene(RP.doing, pick([RP.shots[0], RP.shots[2]])) },
-  hairstyle: { label: 'A hairstyle', blurb: 'A haircut or hairdo, on anyone', cls: 'need',
+  hairstyle: { label: 'A hairstyle', blurb: 'A haircut or styling, on anyone', cls: 'need',
     clsHint: '(e.g. "braided bun", "curly bob")', clsHolder: 'e.g. braided bun',
     clsMsg: 'Say what the hairstyle is in a word or two (for example "braided bun" or "curly bob").',
     teach: 'a hairstyle', learns: 'the hairstyle',
@@ -307,7 +307,7 @@ async function refreshSide() {
   $('#trLoras').innerHTML = ls.map(l => `<div class="tr-item" data-l="${esc(l.file)}" title="Click to use it in the Images tab">
       <span class="n">${esc(l.file.replace(/\.safetensors$/, ''))}<br><small>${esc(l.trigger || '')} · ${MODEL_TYPES[l.family]?.short || 'SDXL'}</small></span>
       <span class="item-acts"><button data-l-ren="${esc(l.file)}" title="Rename LoRA" aria-label="Rename LoRA" data-asset="A017">Rename</button><button data-l-del="${esc(l.file)}" title="Delete LoRA" aria-label="Delete LoRA" data-asset="A018">Delete</button></span></div>`).join('')
-    || '<div class="small muted">LoRAs you train will show up here.</div>';
+    || '<div class="small muted">Trained LoRAs appear here.</div>';
   const e = info.engines || {};
   $('#trEngines').innerHTML = `SDXL trainer: ${e.onetrainer?.ready ? 'ready' : 'not installed'}<br>Qwen Image trainer: ${e.aitoolkit?.ready ? 'ready' : 'not installed'}`;
   $$('#trFamily .eng').forEach(el => {
@@ -434,7 +434,7 @@ function goStep(n) {
 $('#trSteps').onclick = async e => {
   const b = e.target.closest('[data-s]'); if (!b || !proj) return;
   const n = +b.dataset.s;
-  if (n > 1 && (proj.isNew || !proj.name)) return fieldError($('#trName'), 'Finish this first step (name and trigger word), then the other steps open up.');
+  if (n > 1 && (proj.isNew || !proj.name)) return fieldError($('#trName'), 'Complete this step first: enter a project name and a trigger word.');
   for (let k = step; k < n; k++) {
     if (k !== step) goStep(k);                 // show the step that needs attention
     if (!(await validate(k))) return;
@@ -463,15 +463,15 @@ function fieldError(el, msg) {
 async function validate(s) {
   if (s === 1) {
     const m = proj.meta, name = $('#trName').value.trim(), trig = $('#trTrigger').value.trim(), cls = $('#trClass').value.trim();
-    if (!TEACH[m.kind]) return fieldError($('#trKind'), 'Pick what you are teaching.');
+    if (!TEACH[m.kind]) return fieldError($('#trKind'), 'Choose what to train.');
     const K = kindOf(m);
     if (!/^[A-Za-z0-9_-]{1,48}$/.test(name)) return fieldError($('#trName'), 'Give the project a name using letters, numbers, - or _ (no spaces).');
-    if (!trig || /\s/.test(trig)) return fieldError($('#trTrigger'), `Pick a trigger word: one made-up word without spaces, for example "${suggestTrigger()}".`);
-    if (K.cls === 'part' && !PARTS[m.part]) return fieldError($('#trPart'), 'Pick which part the LoRA should learn.');
+    if (!trig || /\s/.test(trig)) return fieldError($('#trTrigger'), `Enter a trigger word: one made-up word without spaces, for example "${suggestTrigger()}".`);
+    if (K.cls === 'part' && !PARTS[m.part]) return fieldError($('#trPart'), 'Choose which part the LoRA should learn.');
     if (K.cls === 'need' && !cls) return fieldError($('#trClass'), K.clsMsg);
-    if (!m.family) return fieldError($('#trFamily'), 'Pick the image model to train for.');
-    if (ckptFam(m.family) && !$('#trModel').value) return fieldError($('#trModel'), 'Pick a base checkpoint.');
-    if (unetFam(m.family) && !$('#trModel').value) return fieldError($('#trModel'), 'Pick the image model file to train on.');
+    if (!m.family) return fieldError($('#trFamily'), 'Choose the image model to train for.');
+    if (ckptFam(m.family) && !$('#trModel').value) return fieldError($('#trModel'), 'Choose a base checkpoint.');
+    if (unetFam(m.family) && !$('#trModel').value) return fieldError($('#trModel'), 'Choose the image model file to train on.');
     if (fileFam(m.family)) {   // a file the trainer can't read is caught here, not after the download
       const why = await fileProblem(m.family, $('#trModel').value);
       if (why) return fieldError($('#trModel'), why);
@@ -480,7 +480,7 @@ async function validate(s) {
       let exists = false;
       try { exists = (await api('/api/train/datasets')).datasets.some(d => d.name === name); }
       catch (e) { return toastError("Couldn't check the project name", e), false; }
-      if (exists) return fieldError($('#trName'), 'A project with that name already exists. Pick another name.');
+      if (exists) return fieldError($('#trName'), 'A project with that name already exists. Choose another name.');
     } else if (name !== proj.name) { $('#trName').value = proj.name; return fieldError($('#trName'), 'To rename a project, use Rename next to it in the list on the left.'); }
     // Anatomy: the part's name is the class word; cards without a class word save none
     const extra = { trigger: trig, classword: K.cls === 'part' ? PARTS[m.part].noun : K.cls === 'none' ? '' : cls };
@@ -508,7 +508,7 @@ async function validate(s) {
   }
   if (s === 3) {
     const missing = proj.images.filter(i => !hasCaption(i)).length;
-    if (missing && !await askConfirm("They'll train with an empty caption, which usually works worse. Auto-caption can fill them in.",
+    if (missing && !await askConfirm("Images without captions usually give worse results. Use Write missing captions to fill them in.",
       { title: `${missing} image${missing > 1 ? 's have' : ' has'} no caption`, ok: 'Continue anyway', cancel: 'Go back' })) return false;
     return true;
   }
@@ -527,7 +527,7 @@ $('#trKind').innerHTML = Object.entries(TEACH).map(([k, K]) =>
   `<button type="button" data-k="${k}" aria-pressed="false"><b>${esc(K.label)}</b><small>${esc(K.blurb)}</small></button>`).join('');
 $('#trFamily').innerHTML = Object.entries(TRAIN_TYPES).map(([f, T]) =>
   `<button type="button" data-f="${f}"><b>${esc(MODEL_TYPES[f].label)}</b><small>${esc(T.blurb)}</small><i class="eng" data-eng="${T.eng}"></i></button>`).join('');
-$('#trPart').innerHTML = '<option value="">Pick a part</option>' + Object.entries(PARTS).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join('');
+$('#trPart').innerHTML = '<option value="">Choose a part</option>' + Object.entries(PARTS).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join('');
 $('#trKind').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { proj.meta.kind = b.dataset.k; focusFollows(); renderStep1(); } };
 $('#trPart').onchange = e => { proj.meta.part = e.target.value; focusFollows(); };
 // The AI review's focus box follows the card, unless you wrote your own.
@@ -588,6 +588,12 @@ function renderStep1() {
 // The small labels on thumbnails only fit a line, so the full AI note appears in a hover box (never cut off
 // by the thumbnail) and in the picture viewer's side panel.
 const VERDICT = { keep: 'Keep', maybe: 'Maybe', reject: 'Reject' };
+const bestNote = f => `Best of ${similar.count[f]} similar images.`;
+function similarNote(f) {
+  const r = proj?.meta.review?.[f];
+  return [`Looks nearly the same as ${similar.of[f]}, the best of this group.`,
+    r ? `Score ${r.score.toFixed(1)}/10` : '', r?.reason || ''].filter(Boolean).join('\n');
+}
 function reviewNote(r) {
   return [`${VERDICT[r.verdict] || ''} · score ${r.score.toFixed(1)}/10 · rank #${r.rank}`,
     r.over ? 'Ranked past your maximum, so it would be set aside to stay in range.' : '',
@@ -597,13 +603,15 @@ function reviewNote(r) {
 function reviewPanel(file) {
   const r = proj?.meta.review?.[file];
   if ((proj?.meta.refs || []).includes(file)) return "<div class=\"lb-ai\"><h4 data-asset=\"A033\">AI review</h4><div class=\"muted\">Starred reference image: the others are compared against it, so it isn't scored.</div></div>";
-  if (!r) return '';
+  const lead = similar.of[file], alike = lead ? `<div class="muted">Looks nearly the same as ${esc(lead)}, the best of this group.</div>`
+    : similar.count[file] ? `<div class="muted">${bestNote(file)}</div>` : '';
+  if (!r) return alike && `<div class="lb-ai"><h4>Similar images</h4>${alike}</div>`;
   const row = (k, v) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`;
   return `<div class="lb-ai"><h4 data-asset="A033">AI review</h4>
-    <div class="row2">${row('Verdict', `<span class="vd-word ${r.verdict}">${VERDICT[r.verdict]}</span>`)}${row('Rank', `#${r.rank}`)}
+    <div class="row2">${row('Verdict', lead ? '<span class="vd-word maybe">Similar</span>' : `<span class="vd-word ${r.verdict}">${VERDICT[r.verdict]}</span>`)}${r.rank ? row('Rank', `#${r.rank}`) : ''}
       ${row('Score', `${r.score.toFixed(1)} / 10`)}${row('Focus', `${r.focus} / 10`)}
       ${r.match != null ? row('Match to starred', `${r.match} / 10`) : ''}${row('Quality', `${r.quality} / 10`)}</div>
-    ${r.over ? '<div class="muted">Ranked past your maximum, so it would be set aside to stay in range.</div>' : ''}
+    ${alike}${r.over ? '<div class="muted">Ranked past your maximum, so it would be set aside to stay in range.</div>' : ''}
     <div class="k">Comment</div><div class="txt">${esc(r.reason)}</div>
     ${r.issues?.length ? `<div class="k">Issues</div><div class="txt">${esc(r.issues.join(', '))}</div>` : ''}</div>`;
 }
@@ -630,6 +638,65 @@ document.addEventListener('mouseover', e => {
   hoverNote.style.top = top + 'px'; hoverNote.style.left = Math.max(6, Math.min(innerWidth - w - 6, r.left)) + 'px';
 });
 document.addEventListener('scroll', () => { hoverNote.hidden = true; }, true);
+// ---- Similar images. similar.js compares the pictures themselves. Its results are kept while Lumi is open, so only new pictures are read.
+const prints = new Map(), alikes = new Map();   // picture -> fingerprint, pair -> alike or not
+const printKey = i => `${proj.name}/${i.file}/${i.size}`;
+const pairKey = (a, b) => a < b ? a + '|' + b : b + '|' + a;
+let matching = null, similar = { of: {}, count: {} };   // of: image -> the best one it looks like; count: best one -> how many look like it, itself included
+/** Compare every pair that hasn't been compared yet, in short turns so the page stays responsive. */
+async function compareImages() {
+  if (matching) return matching;
+  const p = proj, still = () => proj === p;
+  const work = async () => {
+    for (let changed = true; changed && still();) {   // again if pictures were added meanwhile
+      changed = false;
+      const todo = p.images.filter(i => !prints.has(printKey(i)));
+      await Promise.all([0, 1, 2, 3].map(async () => {
+        for (let i; still() && (i = todo.shift());) {
+          const k = printKey(i); changed = true;
+          let f = null; try { f = await similarPics.read(thumbUrl(i.file)); } catch { /* the browser can't open it: it stays out of the comparison */ }
+          prints.set(k, f);
+        }
+      }));
+      let t = performance.now();
+      const list = still() ? p.images.map(printKey).filter(k => prints.get(k)) : [];
+      for (let a = 0; a < list.length; a++) for (let b = a + 1; b < list.length; b++) {
+        const k = pairKey(list[a], list[b]); if (alikes.has(k)) continue;
+        alikes.set(k, similarPics.compare(prints.get(list[a]), prints.get(list[b])).same); changed = true;
+        if (performance.now() - t > 25) { await new Promise(r => setTimeout(r)); t = performance.now(); if (!still()) return; }
+      }
+    }
+  };
+  matching = work();
+  try { await matching; } finally { matching = null; }
+}
+const compared = () => proj.images.every(i => prints.has(printKey(i))) && !matching;
+/** Group similar images around the best one: a starred reference, then the AI's choice, then the AI review score, then size.
+ *  References and images the user kept are never marked as similar. */
+function groupSimilar() {
+  const m = proj.meta, rv = m.review || {}, refs = m.refs || [], best = m.simBest || [], kept = m.simKeep || [];
+  const px = i => i.w ? i.w * i.h : (dims[i.file] || [0, 0])[0] * (dims[i.file] || [0, 0])[1];
+  const by = i => [refs.includes(i.file) ? 1 : 0, best.includes(i.file) ? 1 : 0, rv[i.file]?.score || 0, px(i), i.size || 0];
+  const order = proj.images.map(i => ({ i, k: by(i) })).sort((a, b) => { const n = a.k.findIndex((v, x) => v !== b.k[x]); return n < 0 ? 0 : b.k[n] - a.k[n]; }).map(x => x.i);
+  similar = { of: {}, count: {} };
+  for (const [lead, ...rest] of similarPics.groups(order, (a, b) => !!alikes.get(pairKey(printKey(a), printKey(b))))) {
+    const extra = rest.filter(i => !refs.includes(i.file) && !kept.includes(i.file));
+    for (const i of extra) similar.of[i.file] = lead.file;
+    if (extra.length) similar.count[lead.file] = extra.length + 1;
+  }
+}
+async function setAside(files) {
+  await post('reject_images', { name: proj.name, files });
+  proj.images = proj.images.filter(i => !files.includes(i.file));
+  proj.rejected = [...new Set([...(proj.rejected || []), ...files])];
+  renderStep2(); refreshSide();
+}
+async function setAsideSimilar() {
+  const files = Object.keys(similar.of), n = files.length; if (!n) return;
+  if (!await askConfirm(`The best one of each group stays, so ${proj.images.length - n} will remain. You can restore the others until you close Lumi. After that, they go to the Recycle Bin.`,
+    { title: `Set aside ${n} similar image${n === 1 ? '' : 's'}?`, ok: 'Set aside' })) return;
+  try { await setAside(files); $('#trReview').open = true; } catch (e) { toastError("Couldn't set the images aside", e); }
+}
 
 // ==== Step 2
 function renderStep2() {
@@ -638,39 +705,49 @@ function renderStep2() {
   // The server reads each picture's real size from the file; that always wins over a measured preview.
   for (const i of proj.images) if (i.w) dims[i.file] = [i.w, i.h];
   const small = proj.images.filter(i => dims[i.file] && Math.min(...dims[i.file]) < 768).length;
-  const sizes = {}; proj.images.forEach(i => { sizes[i.size] = (sizes[i.size] || 0) + 1; });
-  const dupes = Object.values(sizes).filter(c => c > 1).reduce((a, c) => a + c - 1, 0);
+  if (!compared()) { const p = proj; compareImages().then(() => { if (proj === p && step === 2) renderStep2(); }); }
+  groupSimilar();
+  if (compared() && proj.meta.review) assignVerdicts();
+  const alike = Object.keys(similar.of).length, left = n - alike;
   const tips = [
     [n >= 15 && n <= 40 ? 'ok' : n >= 8 ? 'warn' : 'bad', `${n} image${n === 1 ? '' : 's'}. Aim for 15–40`],
-    ...(n ? [[small ? 'warn' : 'ok', small ? `${small} image(s) are smaller than 768 px. They may look blurry in results` : 'Image sizes look fine (no cropping needed, the trainer handles shapes)']] : []),
-    ...(dupes ? [['warn', `${dupes} possible duplicate(s). Repeats make the LoRA copy them`]] : []),
+    ...(n ? [[small ? 'warn' : 'ok', small ? `${small} image${small === 1 ? ' is' : 's are'} smaller than 768 px and may look blurry in results` : 'Image sizes are suitable. No cropping needed']] : []),
+    ...(alike ? [['warn', `${alike} image${alike === 1 ? ' looks' : 's look'} nearly the same as another. Repeated images make the LoRA copy them.${left < 15 ? ` Without ${alike === 1 ? 'it' : 'them'}, ${left} image${left === 1 ? ' is' : 's are'} left, so add more varied ones.` : ''} <button class="btn tiny" id="trSimilar">Set aside ${alike} similar image${alike === 1 ? '' : 's'}…</button>`]] : []),
     ...(() => {
       const bad = proj.images.filter(i => i.real && !SAFE_FORMATS.includes(i.real));
       if (!bad.length) return [];
       const kinds = [...new Set(bad.map(i => i.real.toUpperCase()))].join('/');
-      return [['bad', `${bad.length} image(s) are really ${kinds} files inside (even if named .jpg). The trainers and the vision model may not read them. <button class="btn tiny primary" id="trFixFormats">Convert to real JPG</button>`]];
+      return [['bad', `${bad.length} image${bad.length === 1 ? ' is' : 's are'} ${kinds} format, even if named .jpg. The trainers and the vision model may not read them. <button class="btn tiny primary" id="trFixFormats">Convert to real JPG</button>`]];
     })(),
     ['', kindOf(proj.meta).tip],
   ];
   $('#trTips').innerHTML = tips.map(([c, t]) => `<div class="${c}">${c === 'ok' ? 'OK: ' : c === 'warn' ? 'Check: ' : c === 'bad' ? 'Problem: ' : ''}${t}</div>`).join('');
+  if ($('#trSimilar')) { $('#trSimilar').onclick = setAsideSimilar; $('#trSimilar').disabled = reviewing; }
   if ($('#trFixFormats')) $('#trFixFormats').onclick = convertBadFormats;
   $('#trClearAll').hidden = !proj.name || !(proj.images.length + (proj.rejected || []).length);
   const rv = proj.meta.review || {}, refs = proj.meta.refs || [];
   // After an AI review: starred references first, then best-ranked to worst, then any not reviewed.
   // While a review runs the grid keeps its order, so pictures don't jump around under the pointer.
   const group = i => refs.includes(i.file) ? 0 : rv[i.file]?.rank ? 1 : 2;
-  const shown = reviewing ? proj.images : [...proj.images].sort((a, b) =>
+  // Similar images sit right after the best one of their group.
+  const sorted = proj.images.filter(i => !similar.of[i.file]).sort((a, b) =>
     group(a) - group(b) || (group(a) === 1 ? rv[a.file].rank - rv[b.file].rank : 0));
+  const shown = reviewing ? proj.images : sorted.flatMap(i => [i, ...proj.images.filter(x => similar.of[x.file] === i.file)]);
   $('#trGrid').innerHTML = shown.map(i => {
     const d = dims[i.file], sm = d && Math.min(...d) < 768;
     const r = rv[i.file], isRef = refs.includes(i.file);
-    const vd = isRef ? '<span class="vd keep" data-asset="A029">Reference</span>'
-      : r ? `<span class="vd ${r.verdict}" data-note="${esc(reviewNote(r))}">${VERDICT[r.verdict]} ${r.score.toFixed(1)} · ${r.over ? 'over max · ' : ''}${esc(r.reason)}</span>`
+    const lead = similar.of[i.file], best = similar.count[i.file] ? `Best of ${similar.count[i.file]}` : '';
+    const vd = isRef ? `<span class="vd keep" data-asset="A029">Reference${best ? ' · ' + best : ''}</span>`
+      : lead ? `<span class="vd similar" data-note="${esc(similarNote(i.file))}">Similar</span>`
+      : r ? `<span class="vd ${r.verdict}" data-note="${esc(reviewNote(r))}">${VERDICT[r.verdict]} ${r.score.toFixed(1)} · ${best ? best + ' · ' : ''}${r.over ? 'over max · ' : ''}${esc(r.reason)}</span>`
       : i.real && !SAFE_FORMATS.includes(i.real) ? `<span class="flag" title="This file is really ${i.real.toUpperCase()} inside">${i.real.toUpperCase()} file</span>`
+      : best ? `<span class="vd keep" data-note="${esc(bestNote(i.file))}">${best}</span>`
       : sm ? `<span class="flag">${d[0]}×${d[1]}</span>` : '';
-    return `<div class="tr-thumb ${sm && !r ? 'warn' : ''} ${isRef ? 'ref' : ''} ${r && !isRef ? r.verdict : ''}" data-tf="${esc(i.file)}"><img loading="lazy" decoding="async" src="${thumbUrl(i.file)}" alt="${esc(i.file)}" data-f="${esc(i.file)}" data-full="${imgUrl(i.file)}">
+    const kept = (proj.meta.simKeep || []).includes(i.file);
+    const keep = lead || kept && !isRef ? `<button class="sim-keep ${kept ? 'on' : ''}" data-keep="${esc(i.file)}" aria-pressed="${kept}" aria-label="Keep similar image ${esc(i.file)}" title="${kept ? 'Kept even though it looks like another image (click to undo)' : 'Keep this image too'}">${kept ? 'Kept' : 'Keep'}</button>` : '';
+    return `<div class="tr-thumb ${sm && !r ? 'warn' : ''} ${isRef ? 'ref' : ''} ${lead ? 'similar' : r && !isRef ? r.verdict : ''} ${keep ? 'has-keep' : ''}" data-tf="${esc(i.file)}"><img loading="lazy" decoding="async" src="${thumbUrl(i.file)}" alt="${esc(i.file)}" data-f="${esc(i.file)}" data-full="${imgUrl(i.file)}">
       <button class="star ${isRef ? 'on' : ''}" data-star="${esc(i.file)}" aria-pressed="${isRef}" aria-label="Reference image: ${esc(i.file)}" title="${isRef ? 'Reference image (click to unmark)' : 'Mark as a reference: the look you want'}" data-asset="A029">${isRef ? 'Starred' : 'Star'}</button>
-      ${vd}<button data-rm="${esc(i.file)}" aria-label="Remove ${esc(i.file)} from dataset" title="Remove from dataset" data-asset="A013">Remove</button></div>`;
+      ${vd}${keep}<button data-rm="${esc(i.file)}" aria-label="Remove ${esc(i.file)} from dataset" title="Remove from dataset" data-asset="A013">Remove</button></div>`;
   }).join('');
   renderReviewPanel();
   $$('#trGrid img').forEach(img => img.onload = () => {
@@ -690,6 +767,14 @@ $('#trGrid').onclick = async e => {
     else proj.meta.refs = [...refs, f];
     await saveMeta(); renderStep2(); return;
   }
+  const kp = e.target.closest('[data-keep]');
+  if (kp) {
+    const f = kp.dataset.keep, kept = (proj.meta.simKeep || []).filter(x => proj.images.some(i => i.file === x));
+    proj.meta.simKeep = kept.includes(f) ? kept.filter(x => x !== f) : [...kept, f];
+    renderStep2(); $(`[data-keep="${CSS.escape(f)}"]`)?.focus();
+    try { await saveMeta(); } catch (err) { toastError("Couldn't save the choice", err); }
+    return;
+  }
   const rm = e.target.closest('[data-rm]');
   if (rm) {
     const f = rm.dataset.rm;
@@ -706,10 +791,10 @@ $('#trClearAll').onclick = async () => {
   const what = `${n} image${n === 1 ? '' : 's'}${aside ? ` and ${aside} set-aside one${aside === 1 ? '' : 's'}` : ''}`;
   if (!await askConfirm(`Their captions, starred references and AI review scores go too. You can undo this right after.`,
     { title: `Clear all ${what} from “${name}”?`, ok: 'Clear all', danger: true })) return;
-  const before = { refs: proj.meta.refs, review: proj.meta.review };
+  const before = { refs: proj.meta.refs, review: proj.meta.review, simKeep: proj.meta.simKeep, simBest: proj.meta.simBest };
   try { await post('clear_images', { name }); }
   catch (e) { return toastError("Couldn't clear the images", e); }
-  await saveMeta({ refs: [], review: {} });
+  await saveMeta({ refs: [], review: {}, simKeep: [], simBest: [] });
   await openProject(name); goStep(2);
   toast(`Cleared ${what}. The project is empty and ready for new pictures.`, { action: { label: 'Undo', fn: async () => {
     try { await post('undo_clear', { name }); }
@@ -785,11 +870,12 @@ const keepRange = () => {
 };
 /** Rank everything and assign verdicts so the kept set lands in [min, max]:
  *  ranks 1..min are always kept (weak ones shown as "maybe"); min..max are kept unless they score badly;
- *  everything ranked past max is set aside. Starred references always stay and count toward both numbers. */
+ *  everything ranked past max is set aside. Similar images are set aside too and don't count toward either number. Starred references always stay and count toward both numbers. */
 function assignVerdicts() {
   const rv = proj.meta.review || {}, refs = (proj.meta.refs || []).filter(f => proj.images.some(i => i.file === f));
   const [min, max] = keepRange();
-  const ranked = proj.images.filter(i => rv[i.file] && !refs.includes(i.file)).map(i => i.file)
+  for (const f in similar.of) if (rv[f]) Object.assign(rv[f], { verdict: 'reject', rank: 0, over: false });
+  const ranked = proj.images.filter(i => rv[i.file] && !refs.includes(i.file) && !similar.of[i.file]).map(i => i.file)
     .sort((a, b) => rv[b].score - rv[a].score);
   const protectedSlots = Math.max(0, min - refs.length), maxSlots = Math.max(0, max - refs.length);
   ranked.forEach((f, i) => {
@@ -800,6 +886,41 @@ function assignVerdicts() {
       : 'reject';
     rv[f].rank = i + 1;
   });
+}
+// "rejected", "similar" or both, for the button that sets them aside.
+function asideWord(list) {
+  const n = list.filter(i => similar.of[i.file]).length;
+  return !n ? 'rejected' : n === list.length ? 'similar' : 'rejected and similar';
+}
+/** When the best two of a similar group score about the same, show the model both and let it choose.
+ *  It's asked twice with the order swapped; if the answers differ, the scores decide. */
+const PICK_SCHEMA = { type: 'object', properties: { better: { type: 'integer', enum: [1, 2] }, reason: { type: 'string' } }, required: ['better', 'reason'] };
+async function chooseBest(model, focus, status) {
+  const rv = proj.meta.review, refs = proj.meta.refs || [];
+  await compareImages(); groupSimilar();
+  const close = Object.keys(similar.count).filter(f => !refs.includes(f) && rv[f]).map(a => {
+    const b = Object.keys(similar.of).filter(f => similar.of[f] === a && rv[f]).sort((x, y) => rv[y].score - rv[x].score)[0];
+    return b && rv[a].score - rv[b].score <= 1 ? [a, b] : null;
+  }).filter(Boolean);
+  const won = [];
+  for (const [n, [a, b]] of close.entries()) {
+    if (!reviewing) break;
+    status.textContent = `Comparing similar images ${n + 1} / ${close.length}`;
+    try {
+      const A = await shrinkForReview(a), B = await shrinkForReview(b);
+      const ask = async (images) => {
+        const raw = await ollamaOnce(model, [
+          { role: 'system', content: `Two nearly identical images could be used to train an image-generation LoRA (${teachLine(proj.meta)}). Only one will be used.
+The user cares most about: ${focus}
+Choose the better training image: the one that shows this more clearly, is sharper, and has fewer artifacts, watermarks and cut-off parts. "better" is 1 for the first image and 2 for the second. Give a short reason. Reply with JSON only.` },
+          { role: 'user', content: 'Which image is better, 1 or 2?', images },
+        ], { temperature: 0.1, maxTokens: 300, format: PICK_SCHEMA });
+        return +JSON.parse(splitThink(raw).rest).better;
+      };
+      if (await ask([A, B]) === 2 && reviewing && await ask([B, A]) === 1) won.push(b);
+    } catch (e) { (window.__reviewFails = window.__reviewFails || []).push(`${a} and ${b}: ${e.message}`); }   // the scores decide this one
+  }
+  proj.meta.simBest = won; groupSimilar();
 }
 function renderReviewPanel() {
   const m = proj.meta;
@@ -816,7 +937,7 @@ function renderReviewPanel() {
   if (!reviewing) setLabel($('#rvRun'), todo ? `Review ${todo === proj.images.length ? 'all' : todo} image${todo === 1 ? '' : 's'}` : 'Review all again');
   const rej = proj.images.filter(i => rv[i.file]?.verdict === 'reject' && !(m.refs || []).includes(i.file));
   $('#rvApply').hidden = !rej.length || reviewing;
-  $('#rvApply').textContent = `Set aside ${rej.length} rejected image${rej.length === 1 ? '' : 's'}`;
+  $('#rvApply').textContent = `Set aside ${rej.length} ${asideWord(rej)} image${rej.length === 1 ? '' : 's'}`;
   $('#rvRestore').hidden = !(proj.rejected || []).length;
   $('#rvRestore').textContent = `Restore ${proj.rejected?.length || 0} set-aside image${proj.rejected?.length === 1 ? '' : 's'}`;
 }
@@ -859,7 +980,7 @@ $('#rvRun').onclick = async () => {
       } catch (e) {
         failed++;
         delete proj.meta.review[it.file];   // an old score for this image would no longer match what was asked
-        if (NO_VISION.test(e.message)) throw new Error(e.message + '. Pick a model with vision.');
+        if (NO_VISION.test(e.message)) throw new Error(e.message + '. Choose a model with vision.');
         (window.__reviewFails = window.__reviewFails || []).push(`${it.file}: ${e.message}`);
       }
       n++;
@@ -867,10 +988,12 @@ $('#rvRun').onclick = async () => {
       if (n % 3 === 0 || n === todo.length) { await saveMeta({ focus, keepMin: keepRange()[0], keepMax: keepRange()[1] }); }
       renderStep2();
     }
+    if (n > failed) await chooseBest(model, focus, status);
     assignVerdicts();
     await saveMeta({ focus, keepMin: keepRange()[0], keepMax: keepRange()[1], review: proj.meta.review });
     const v = { keep: 0, maybe: 0, reject: 0 };
-    proj.images.forEach(i => { const r = proj.meta.review[i.file]; if (r && !refs.includes(i.file)) v[r.verdict]++; });
+    proj.images.forEach(i => { const r = proj.meta.review[i.file]; if (r && !refs.includes(i.file) && !similar.of[i.file]) v[r.verdict]++; });
+    const alike = Object.keys(similar.of).length, unique = proj.images.length - alike;
     const done = n - failed;
     if (!done && failed) {
       status.innerHTML = `<span class="err" data-asset="A031">Problem: None of the ${failed} image${failed === 1 ? '' : 's'} could be reviewed. Try another vision model (it has to answer with scores).</span><br>${window.__reviewFails.slice(0, 3).map(esc).join('<br>')}`;
@@ -878,11 +1001,12 @@ $('#rvRun').onclick = async () => {
     }
     status.innerHTML = `${reviewing ? 'Reviewed' : 'Stopped after'} ${done} image${done === 1 ? '' : 's'} for “${esc(focus)}”: ` +
       `<b class="t-done">${v.keep} keep</b> · <b class="t-wait">${v.maybe} maybe</b> · <b class="t-danger">${v.reject} reject</b>` +
+      (alike ? ` · <b class="t-wait">${alike} similar</b>` : '') +
       (refs.length ? ` · ${refs.length} reference${refs.length > 1 ? 's' : ''}` : '') +
-      `. Keeping ${Math.min(keepRange()[0], proj.images.length)}–${keepRange()[1]} images: the best ${Math.min(keepRange()[0], proj.images.length)} always stay, anything ranked past ${keepRange()[1]} is set aside.` +
+      `. Keeping ${Math.min(keepRange()[0], unique)}–${keepRange()[1]} images: the best ${Math.min(keepRange()[0], unique)} always stay, anything ranked past ${keepRange()[1]} is set aside.` +
       (failed ? `<br><span class="err" data-asset="A031">Problem: ${failed} couldn't be reviewed (they're kept and not ranked):</span> ${window.__reviewFails.map(esc).join('<br>')}` : '') +
-      (proj.images.length < min ? ` <span class="t-wait">You have fewer than ${min} images, so nothing is rejected. Add more to choose from.</span>` : '') +
-      '<br><span class="small">Hover an image for its scores and reason. Scores are the model\'s judgement. The final say is yours.</span>';
+      (unique < min ? ` <span class="t-wait">${alike ? `Without the similar ones you have ${unique} image${unique === 1 ? '' : 's'}, fewer than ${min}. Add more varied ones.` : `You have fewer than ${min} images, so nothing is rejected. Add more to choose from.`}</span>` : '') +
+      '<br><span class="small">Hover an image for its scores and reason. Scores are the model\'s opinion, so review them before you decide.</span>';
   } catch (e) {
     status.innerHTML = `<span class="err" data-asset="A031">Problem: ${esc(e.message)}</span>`;
   } finally {
@@ -901,13 +1025,8 @@ $('#rvApply').onclick = async () => {
   if (!files.length) return;
   const left = proj.images.length - files.length;
   if (!await askConfirm(`${left} will remain. You can restore the others until you close Lumi. After that, they go to the Recycle Bin.`,
-    { title: `Set aside ${files.length} rejected image${files.length > 1 ? 's' : ''}?`, ok: 'Set them aside' })) return;
-  try {
-    await post('reject_images', { name: proj.name, files });
-    proj.images = proj.images.filter(i => !files.includes(i.file));
-    proj.rejected = [...new Set([...(proj.rejected || []), ...files])];
-    renderStep2(); refreshSide();
-  } catch (e) { toastError("Couldn't set the images aside", e); }
+    { title: `Set aside ${files.length} ${asideWord(files.map(file => ({ file })))} image${files.length > 1 ? 's' : ''}?`, ok: 'Set them aside' })) return;
+  try { await setAside(files); } catch (e) { toastError("Couldn't set the images aside", e); }
 };
 $('#rvRestore').onclick = async () => {
   try {
@@ -959,7 +1078,7 @@ async function addFiles(files) {
         try { r = await post('add_image', { name: proj.name, filename, data }); break; }
         catch (e) {
           if (attempt >= 4 || !/reach the Lumi server/.test(e.message)) throw e;
-          $('#trCount').textContent = `Adding ${done}/${list.length}… (connection hiccup, retrying)`;
+          $('#trCount').textContent = `Adding ${done}/${list.length}… (connection interrupted, retrying)`;
           await new Promise(res => setTimeout(res, 800 * attempt));
         }
       }
@@ -967,7 +1086,7 @@ async function addFiles(files) {
     } catch (e) {
       if (/out of date|reach the Lumi server/.test(e.message)) {   // server problem: stop, and say how far it got
         const added = done - 1 - failed.length;
-        toastError('', new Error(`${e.message}\n${added} of ${list.length} images were added before this. Adding the same pictures again would make copies, so pick only the rest.`));
+        toastError('', new Error(`${e.message}\n${added} of ${list.length} images were added before this. Adding the same pictures again would make copies, so choose only the rest.`));
         break;
       }
       failed.push(`${f.name}: ${e.message}`);                                                          // bad file: skip it
@@ -1004,8 +1123,8 @@ drop.ondrop = e => { e.preventDefault(); drop.classList.remove('drag'); addFiles
 $('#trAddGallery').onclick = () => {
   const box = $('#trGalleryPick');
   if (!box.hidden) { box.hidden = true; return; }
-  if (!gallery.length) return toast('Your gallery is empty. Make some images first, or add files.');
-  box.innerHTML = `<div class="between mb-2 row gap"><b>Pick images from your gallery</b>
+  if (!gallery.length) return toast('Your gallery is empty. Create images first, or add files.');
+  box.innerHTML = `<div class="between mb-2 row gap"><b>Choose images from your gallery</b>
     <span><button class="btn tiny" id="gpAll">Select all</button> <button class="btn tiny primary" id="gpAdd">Add selected</button></span></div>
     <div class="tr-grid">${gallery.map(g => `<div class="tr-thumb" data-u="${esc(g.url)}"><img loading="lazy" decoding="async" src="${esc(thumbOf(g.url))}" alt=""></div>`).join('')}</div>`;
   box.hidden = false;
@@ -1097,7 +1216,7 @@ async function autoCaption(all) {
         cap = cap.replace(/^["'`\s]+|["'`\s]+$/g, '').replace(/^caption:\s*/i, '').replace(/\s*\n+\s*/g, ' ').trim();
         const prefix = capPrefix(m);
         if (!cap.toLowerCase().startsWith(m.trigger.toLowerCase())) cap = `${prefix}, ${cap}`;
-        if (!hasCaption({ caption: cap }, m)) throw new Error('the model gave an empty caption (try again, or pick another model)');
+        if (!hasCaption({ caption: cap }, m)) throw new Error('the model gave an empty caption (try again, or choose another model)');
         // Save first, retrying once on a connection hiccup; only then count it as captioned.
         try { await post('caption', { name, file: it.file, caption: cap }); }
         catch { await new Promise(r => setTimeout(r, 800)); await post('caption', { name, file: it.file, caption: cap }); }
@@ -1107,12 +1226,12 @@ async function autoCaption(all) {
         if (row?.isConnected) row.querySelector('textarea').value = cap;
         done++;
       } catch (e) {
-        if (NO_VISION.test(e.message)) throw new Error(e.message + '. Pick a model with vision.');
+        if (NO_VISION.test(e.message)) throw new Error(e.message + '. Choose a model with vision.');
         failed.push(`${it.file}: ${e.message}`);       // one bad file doesn't stop the rest
       } finally { row?.classList.remove('busy'); }
     }
     $('#trCapStatus').innerHTML = (stoppedFor ? `Stopped because ${stoppedFor} (${done} captioned in “${esc(name)}”).`
-      : capping ? `Captioned ${done} image(s). Read through them and fix anything wrong.` : `Stopped after ${n} (${done} captioned).`) +
+      : capping ? `Captioned ${done} image${done === 1 ? '' : 's'}. Review the captions and correct any mistakes.` : `Stopped after ${n} (${done} captioned).`) +
       (failed.length ? `<br><span class="err" data-asset="A031">Problem: ${failed.length} skipped:</span> ${failed.map(esc).join('<br>')}` : '');
   } catch (e) {
     $('#trCapStatus').innerHTML = `<span class="err" data-asset="A031">Problem: ${esc(e.message)}</span>`;
@@ -1178,10 +1297,10 @@ async function renderStep4() {
   const maxRes = Array.isArray(plan.resolution) ? Math.max(...plan.resolution) : +plan.resolution;
   $('#trAdvBody').innerHTML = F.map(([k, l, kind, x]) => {
     if (kind === 'chk') return `<div class="span-all checkline"><label><input type="checkbox" data-o="${k}" data-kind="chk" ${plan[k] ? 'checked' : ''}> ${l}</label></div>`;
-    if (kind === 'sel') return `<div><label>${l}</label><select class="input" data-o="${k}" data-kind="sel">${x.map(([v, t]) => opt(v, t)).join('')}</select></div>`;
+    if (kind === 'sel') return `<div><label>${l}</label><select class="input" aria-label="${l}" data-o="${k}" data-kind="sel">${x.map(([v, t]) => opt(v, t)).join('')}</select></div>`;
     if (kind === 'res') return `<div class="span-all"><label>${l}</label><select class="w-select input" data-o="${k}" data-kind="res">
       ${opt(512, '512 px (fastest)')}${opt(768, '768 px (faster, less graphics memory)')}${opt(1024, '1024 px (recommended)')}${opt(1280, '1280 px (more graphics memory, slower)')}</select></div>`;
-    return `<div><label>${l}</label><input class="input" data-o="${k}" data-kind="num" type="number" step="${x}" value="${plan[k]}"></div>`;
+    return `<div><label>${l}</label><input class="input" aria-label="${l}" data-o="${k}" data-kind="num" type="number" step="${x}" value="${plan[k]}"></div>`;
   }).join('');
   $$('#trAdvBody select[data-o]').forEach(el => { el.value = el.dataset.kind === 'res' ? String([512, 768, 1024, 1280].find(r => r >= maxRes) || 1024) : plan[el.dataset.o]; });
 }
@@ -1209,7 +1328,7 @@ async function renderStep5() {
   if (!job || job.status === 'error') {
     const m = proj.meta;
     if (!plan) plan = await post('plan', { family: m.family, images: proj.images.length, strength: m.strength || 'balanced' });
-    $('#trSummary').innerHTML = `<b>${esc(proj.name)}</b> · ${esc(FAM[m.family] || m.family)}${fileFam(m.family) ? ' · ' + esc(m.model || '') : ''}<br>
+    $('#trSummary').innerHTML = `<b>${esc(proj.name)}</b> · ${esc(FAM[m.family] || m.family)}${fileFam(m.family) && m.model ? ' · ' + esc(m.model) : ''}<br>
       ${proj.images.length} images · ${proj.images.filter(i => hasCaption(i)).length} captioned · trigger <b>${esc(m.trigger)}</b> · ${esc((m.strength || 'balanced').replace('_', ' '))}` +
       (job?.status === 'error' ? `<div class="mt-2 pre-wrap err" data-asset="A031">Problem: the last attempt failed: ${esc(job.error || '')}</div>` : '');
   }
@@ -1351,7 +1470,7 @@ function renderRun(j) {
     (p.total ? ` · step ${p.step || 0} / ${p.total}` : '') + (p.epochs ? ` · pass ${Math.min((p.epoch || 0) + 1, p.epochs)}/${p.epochs}` : '') +
     (p.loss != null ? ` · loss ${p.loss.toFixed(4)}` : '');
   $('#trEta').textContent = p.eta != null ? `about ${fmtDur(p.eta)} left` : '';
-  $('#trCkpts').textContent = j.checkpoints?.length ? `${j.checkpoints.length} version(s) saved so far` : '';
+  $('#trCkpts').textContent = j.checkpoints?.length ? `${j.checkpoints.length} version${j.checkpoints.length === 1 ? '' : 's'} saved` : '';
   $('#trLog').textContent = (j.tail || []).join('\n');
   // loss chart
   const pts = p.losses || [], svg = $('#trLoss');
@@ -1380,7 +1499,7 @@ $('#trCmpRandom').onclick = () => {
   box.value = randomTestPrompt(); box.dataset.for = proj.name;
   // A prompt you wrote yourself isn't lost to a stray click: offer it back.
   if (before.trim() && before !== box.dataset.prevRand)
-    toast('Wrote a new random prompt. Undo brings yours back.', { action: { label: 'Undo', fn: () => { box.value = before; box.dataset.prevRand = ''; } } });
+    toast('Replaced the prompt with a random one.', { action: { label: 'Undo', fn: () => { box.value = before; box.dataset.prevRand = ''; } } });
   box.dataset.prevRand = box.value;
 };
 
@@ -1434,7 +1553,7 @@ $('#trContinueBtn').onclick = async () => {
   const j = proj?.job; if (!j) return;
   const n = +$('#trMoreSteps').value, sd = j.engine === 'onetrainer';
   const what = sd ? `${n} more pass${n > 1 ? 'es' : ''}` : `${n} more steps`;
-  if (!await askConfirm('Your existing versions are kept, so you can still compare and pick any of them.', { title: `Train ${what}?`, ok: 'Continue training' })) return;
+  if (!await askConfirm('Your existing versions are kept, so you can still compare them and keep any one.', { title: `Train ${what}?`, ok: 'Continue training' })) return;
   const btn = $('#trContinueBtn'); btn.disabled = true;
   try {
     const job = await post('continue', sd ? { id: j.id, epochs: n } : { id: j.id, steps: n });
@@ -1495,7 +1614,7 @@ $('#trCompare').onclick = async () => {
     if (!comparing) {
       grid.querySelectorAll('.ph').forEach(ph => { if (!ph.querySelector('.err')) ph.textContent = 'stopped'; });
       status.textContent = `Stopped after ${made} of ${versions.length}. Fix the prompt and press Render comparison again.`;
-    } else status.textContent = 'Done. Click an image to view it large, then keep your favourite.';
+    } else status.textContent = 'Done. Click an image to enlarge it, then keep the version you prefer.';
   } catch (e) { status.innerHTML = `<span class="err" data-asset="A031">Problem: ${esc(e.message)}</span>`; }
   finally { comparing = false; setLabel(btn, label); }
 };
@@ -1642,7 +1761,7 @@ Reply with JSON only.`;
         judged[c.label] = res;
         c.el.insertAdjacentHTML('beforeend', `<div class="ai" data-note="${esc(judgeNote(res))}"><b>AI ${res.score.toFixed(1)}</b> · style ${res.style} · prompt ${res.prompt} · copying ${res.copying} · quality ${res.quality}<br><span class="ai-reason">${esc(res.reason)}</span></div>`);
       } catch (e) {
-        if (NO_VISION.test(e.message)) throw new Error(e.message + '. Pick a model with vision (AI review model, Images step).');
+        if (NO_VISION.test(e.message)) throw new Error(e.message + '. Choose a model with vision (AI review model, Images step).');
         c.el.querySelector('.ai')?.remove();
         c.el.insertAdjacentHTML('beforeend', `<div class="ai err">couldn't judge: ${esc(e.message)}</div>`);
       } finally { c.el.classList.remove('busy'); }
@@ -1660,15 +1779,15 @@ Reply with JSON only.`;
     if (judged[best.label]) judged[best.label].best = true;
     const copyStart = vers.find(r => r.copying >= 7);
     const weak = base && best.style - base.style < 2;
-    status.innerHTML = `AI pick: <b>${esc(best.label)}</b>. Why it won is under the pictures.`;
+    status.innerHTML = `AI pick: <b>${esc(best.label)}</b>. The reason is shown below the pictures.`;
     out.innerHTML = `<b data-asset="A033">AI pick: ${esc(best.label)}</b>. Style ${best.style}/10, follows the prompt ${best.prompt}/10, copying ${best.copying}/10, quality ${best.quality}/10. ${esc(best.reason)}` +
-      (base ? `<br>Without the LoRA the style scores ${base.style}/10${weak ? '. <span class="t-wait">The LoRA barely changes the look. Try a later version, a higher strength, or train stronger.</span>' : ''}.` : '') +
+      (base ? `<br>Without the LoRA the style scores ${base.style}/10${weak ? '. <span class="t-wait">The LoRA has little effect. Try a later version, a higher strength, or train stronger.</span>' : ''}.` : '') +
       (copyStart ? `<br><span class="t-wait">From ${esc(copyStart.label)} on, versions start copying your training images (copying ${copyStart.copying}/10).</span>` : '') +
       `<br><span class="small muted">Judged against ${refs.length} ${(proj.meta.refs || []).length ? 'starred reference' : 'training'} image${refs.length > 1 ? 's' : ''} on “${esc(focus)}”${edited ? `, using the prompt these pictures were rendered with (“${esc(testPrompt)}”), not the edited one in the box. Render again to test the new prompt` : ''}. This is the model's opinion, so look at the images before keeping one.</span>`;
   } catch (e) {
     status.innerHTML = `<span class="err" data-asset="A031">Problem: ${esc(e.message)}</span>`;
   } finally {
-    judging = false; setLabel($('#trJudge'), 'Let AI pick');
+    judging = false; setLabel($('#trJudge'), 'Choose with AI');
     $$('#trCmpGrid .ai.wait').forEach(n => n.textContent = 'Not checked');   // stopped early or failed
     out.hidden = !out.textContent.trim();
   }
@@ -1688,7 +1807,7 @@ $('#trCmpGrid').addEventListener('click', async e => {
     $('#trCmpStatus').innerHTML = `<span class="t-done">Saved as <b>${esc(entry.file)}</b>. It's now in the LoRAs box on the Images tab. The trigger word <b>${esc(entry.trigger)}</b> is added to prompts automatically.</span>`;
     loadLoraList(); await refreshSide();
     toast(`${entry.file.replace(/\.safetensors$/, '')} is saved. It's in the LoRAs box on the Images tab.`, { kind: 'ok', timeout: 12000,
-      action: { label: 'Use it now', fn: () => $('#trLoras').querySelector(`[data-l="${CSS.escape(entry.file)}"]`)?.click() } });
+      action: { label: 'Use on Images tab', fn: () => $('#trLoras').querySelector(`[data-l="${CSS.escape(entry.file)}"]`)?.click() } });
   } catch (err) { toastError("Couldn't save the LoRA", err); }
 });
 

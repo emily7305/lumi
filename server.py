@@ -27,6 +27,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+from html import escape
 
 if os.name == "nt":
     # Lumi runs under pythonw (no console), so every console program it starts (taskkill, git, python,
@@ -45,10 +46,14 @@ if os.name == "nt":
     subprocess.Popen.__init__ = _hidden_popen_init
 
 import code_tools
+import getmodels
+import jobs
+import phone
 import recycle
 import safety
 import roleplay
 import services
+import sync
 import trainer
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -74,6 +79,7 @@ roleplay.init(DATA_DIR)   # characters, roleplay chats, memories and character p
 
 def store_read_all():
     out = {}
+    os.makedirs(STORE_DIR, exist_ok=True)
     if os.path.isdir(STORE_DIR):
         for fn in os.listdir(STORE_DIR):
             if fn.endswith(".json") and STORE_KEY.match(fn[:-5]):
@@ -88,7 +94,7 @@ def store_read_all():
 
 
 THUMB_DIR = os.path.join(DATA_DIR, "thumbs")
-THUMB_SIZES = (256, 384, 512)
+THUMB_SIZES = (256, 384, 512, 1600)   # 1600: the picture viewer on a phone
 
 
 def thumb_bytes(path, want):
@@ -151,7 +157,7 @@ def thumb_width(path):
     """?w=N on an image request asks for a thumbnail; 0 means the full file."""
     q = urllib.parse.parse_qs(path.split("?", 1)[1]) if "?" in path else {}
     try:
-        return max(0, min(1024, int(q.get("w", ["0"])[0])))
+        return max(0, min(1600, int(q.get("w", ["0"])[0])))
     except ValueError:
         return 0
 
@@ -329,6 +335,108 @@ def store_write(key, value):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(value, f, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+sync.init(DATA_DIR, STORE_DIR, store_write)
+
+# What a phone may save besides the shared lists and the settings. Everything else a page remembers (the open tab,
+# the open chat, the picture form) belongs to the device it is on, so a phone keeps it to itself.
+PHONE_KEYS = {"rpLumiPic", "rpLumiCreate", "rpLumiBg", "comfyHoldsGpu", "trDownloadOk", "recipeCkpt", "recipeFiles"}
+
+
+def _fill_reply(m, r):
+    """Put a finished reply into its place in a chat."""
+    m["content"] = r.content.lstrip() if r.info.get("kind") == "rp" else r.content
+    if r.thinking and r.info.get("kind") != "rp":
+        m["thinking"] = r.thinking
+    m.pop("live", None)
+    m.pop("streaming", None)
+    m.pop("waitHint", None)
+    if r.state == "error":
+        m["error"] = r.error
+    else:
+        m.pop("error", None)
+        m["stats"] = r.stats()
+
+
+def save_reply(r):
+    """Every finished reply is saved here as well as by the page, so it is there even if the page is gone."""
+    kind, cid, page = r.info.get("kind"), r.info.get("chat"), r.info.get("page") or ""
+
+    def fill(c, key):
+        m = next((m for m in reversed(c.get("messages") or []) if m.get(key) == r.id), None)
+        if not m or not (m.get("live") or m.get("streaming")):
+            return False   # removed meanwhile, or the page already saved it
+        _fill_reply(m, r)
+        if key == "id" and m.get("alts"):
+            m["alts"][min(int(m.get("alt") or 0), len(m["alts"]) - 1)] = m["content"]
+        c["updated"] = int(time.time() * 1000)
+    if kind == "chat":
+        sync.edit_item("convs", cid, lambda c: fill(c, "rid"), page)
+    elif kind == "rp":
+        if roleplay.edit_chat(cid, lambda c: fill(c, "id")):
+            sync.mark("rp", cid, page if sync.writer("rp", cid) == page else "server")
+
+
+def finish_picture(p):
+    """File a finished picture in the gallery, and in the chat that asked for it."""
+    info, page = p.info, p.info.get("page") or ""
+    who = info.get("persona") if isinstance(info.get("persona"), dict) else None
+    if who:   # a roleplay picture: it is with its character already, and goes into the chat that asked for it
+        if p.images:
+            sync.mark("persona", who.get("id"), page)
+
+        def fill_rp(c):
+            m = next((m for m in c.get("messages") or [] if m.get("id") == who.get("message")), None)
+            if not m or not m.get("drawing"):
+                return False
+            m.pop("drawing", None)
+            m.pop("status", None)
+            m["files"] = [r["image"]["file"] for r in p.images]
+            if not p.images:
+                m["error"] = p.error or "ComfyUI finished, but made no picture."
+            c["updated"] = int(time.time() * 1000)
+        if who.get("chat") and who.get("message") and roleplay.edit_chat(who["chat"], fill_rp):
+            sync.mark("rp", who["chat"], page if sync.writer("rp", who["chat"]) == page else "server")
+        return
+    entry = info.get("entry") if isinstance(info.get("entry"), dict) else {}
+    if p.images:
+        with sync.lock:
+            have = {g.get("id") for g in sync.read("gallery", []) or []}
+            new = [{**entry, "id": im["id"], "url": im["url"], "fileId": im["id"], "path": im["path"], "time": int(time.time() * 1000)}
+                   for im in p.images if im["id"] not in have]
+            if new:
+                sync.save_lists({"gallery": {"put": [{"item": g, "base": 0, "at": 0} for g in new]}}, page, "")
+    chat = info.get("chat") if isinstance(info.get("chat"), dict) else None
+    if chat:
+        def fill(c):
+            m = next((m for m in c.get("messages") or [] if m.get("rid") == chat.get("rid")), None)
+            if not m or m.get("status") != "pending":
+                return False
+            m.pop("progress", None)
+            if p.images:
+                m.update(status="done", urls=[im["url"] for im in p.images], seed=entry.get("seed"),
+                         secs=f"{time.time() - p.started:.1f}")
+            else:
+                m.update(status="error", error=p.error or "ComfyUI finished, but made no picture.")
+            c["updated"] = int(time.time() * 1000)
+        sync.edit_item("convs", chat.get("id"), fill, page)
+
+
+def close_cut_off(store):
+    """Replies and pictures that nothing is working on any more (Lumi was closed in the middle) say so, instead of
+    looking busy for ever. Changes only what the page is given."""
+    for c in store.get("convs") or []:
+        for m in (c.get("messages") or []) if isinstance(c, dict) else []:
+            r = jobs.reply(m["rid"]) if m.get("rid") else None
+            if m.get("live") and not (r and r.state == "running"):
+                m.pop("live")
+                if not m.get("content"):
+                    m["error"] = "this reply was cut off before it was done."
+            elif m.get("status") == "pending" and not (m.get("job") and jobs.picture(m["job"]) and not jobs.picture(m["job"]).ended):
+                m.update(status="error", error="This picture was cut off before it was done.")
+
+
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
 # Image library: the app only ever knows about files it saved itself.
@@ -384,6 +492,31 @@ def save_data(d):
 
 
 DATA = load_data()
+getmodels.init(DATA_DIR, OLLAMA_URL)
+# The model guide leaves out models made for adults, or made to ignore rules. What people chat about and make with any
+# model is still checked like everything else.
+NOT_OFFERED = re.compile(r"uncensor|unfilter|unrestrict|derestrict|ablit|heretic|jailbr|decensor|\brp18|not-for-all", re.I)
+getmodels.refused = lambda name: bool(NOT_OFFERED.search(name) or any(safety.adult_file(p) for p in name.split("/")) or safety.text_hit(name))
+getmodels.HIDE_TAGS = {"not-for-all-audiences", "nsfw", "uncensored", "abliterated", "heretic", "decensored"}
+
+
+def look_again():
+    """Find an Ollama or ComfyUI that was installed while Lumi is open, so it doesn't have to be restarted."""
+    svc = DATA["services"]
+    if services.state["ollama"]["state"] != "missing" and services.state["comfy"]["state"] != "missing":
+        return svc
+    new = services.detect()
+    if not os.path.isfile(svc.get("ollama_exe") or ""):
+        svc["ollama_exe"] = new["ollama_exe"]
+    if not (os.path.isfile(svc.get("comfy_python") or "") and getmodels.comfy_here(svc)):
+        svc.update({k: new[k] for k in ("comfy_python", "comfy_main", "comfy_args")})
+    if os.path.isfile(svc["ollama_exe"]):
+        services.found("ollama")
+    if os.path.isfile(svc["comfy_python"]) and getmodels.comfy_here(svc):
+        services.found("comfy")
+    with _lock:
+        save_data(DATA)
+    return svc
 
 
 def file_path_for(fid):
@@ -419,6 +552,61 @@ TOKEN = secrets.token_urlsafe(32)
 DATA.pop("token", None)   # older versions kept it in studio_data.json: the next save drops it
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
+
+def save_comfy_image(body):
+    """Copy a finished ComfyUI image into the output folder and register it. Returns {id, url, path} or {error}."""
+    q = urllib.parse.urlencode({"filename": body.get("filename", ""), "subfolder": body.get("subfolder", ""),
+                                "type": body.get("type", "temp")})
+    with urllib.request.urlopen(f"{COMFY_URL}/view?{q}", timeout=60) as r:
+        data = r.read()
+    ok, why = safety.picture_check(data)
+    if not ok:
+        return {"error": safety.PICTURE_MESSAGES[why]}
+    ext = os.path.splitext(body.get("filename", ""))[1].lower()
+    ext = ext if ext in IMAGE_EXTS else ".png"
+    tag = re.sub(r"[^A-Za-z0-9_-]+", "-", body.get("tag") or "image").strip("-")[:30] or "image"
+    out_dir = DATA["output_dir"]
+    os.makedirs(out_dir, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
+    with _lock:
+        n = 1
+        while True:
+            path = os.path.join(out_dir, f"{stamp}_{tag}_{n}{ext}")
+            if not os.path.exists(path):
+                break
+            n += 1
+        with open(path, "xb") as f:
+            f.write(data)
+        fid = uuid.uuid4().hex
+        DATA["files"][fid] = path
+        save_data(DATA)
+    return {"id": fid, "url": f"/files/{fid}", "path": path}
+
+
+def save_persona_image(body):
+    """A picture ComfyUI just made (temp preview) is copied into the character's folder, not into the gallery or the
+    image output folder. Returns roleplay.add_image's answer or {error}."""
+    q = urllib.parse.urlencode({"filename": body.get("filename", ""), "subfolder": body.get("subfolder", ""),
+                                "type": body.get("type", "temp")})
+    try:
+        with urllib.request.urlopen(f"{COMFY_URL}/view?{q}", timeout=60) as r:
+            raw = r.read()
+    except (urllib.error.URLError, OSError) as e:
+        return {"error": down_msg("ComfyUI", e)}
+    ok, why = safety.picture_check(raw)
+    if not ok:
+        return {"error": safety.PICTURE_MESSAGES[why]}
+    try:
+        return roleplay.add_image(body.get("persona"), raw, body.get("meta"))
+    except roleplay.RPError as e:
+        return {"error": str(e)}
+
+
+def comfy_json(path):
+    with urllib.request.urlopen(COMFY_URL + path, timeout=20) as r:
+        return json.load(r)
+
+
 def free_gpu():
     """Unload Ollama models and ComfyUI's models so training gets the whole GPU."""
     try:
@@ -450,8 +638,8 @@ FORWARD_RESP_HEADERS = ("Content-Type", "Content-Disposition", "Cache-Control")
 
 _TEXT_REFUSED = {
     "caption": "Lumi can't save this caption: it doesn't fit Lumi's content rules. The old caption was kept.",
-    "trigger": "Lumi can't use this trigger word: it doesn't fit Lumi's content rules. Pick another word.",
-    "classword": "Lumi can't use this word: it doesn't fit Lumi's content rules. Pick another word.",
+    "trigger": "Lumi can't use this trigger word: it doesn't fit Lumi's content rules. Choose another word.",
+    "classword": "Lumi can't use this word: it doesn't fit Lumi's content rules. Choose another word.",
 }
 
 
@@ -466,7 +654,7 @@ def _training_text_problem(old, new, keys):
     return None
 
 
-NAME_REFUSED = "Lumi can't use that name, because the Images tab would refuse to load it. Pick a different name."
+NAME_REFUSED = "Lumi can't use that name, because the Images tab would refuse to load it. Choose a different name."
 
 
 def _add_negative_to_shared_encoders(prompt_body):
@@ -540,12 +728,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def _guard(self):
         """Reject DNS-rebinding hosts everywhere, and /api calls without the session token."""
-        global LAST_HIT
-        LAST_HIT = time.time()   # an open Lumi window polls every 15 s
         if self.headers.get("Host", "") not in ALLOWED_HOSTS:
             self._drain()
             self.send_error(403, "Bad host")
             return False
+        return self._token_ok()
+
+    def _token_ok(self):
+        global LAST_HIT
+        LAST_HIT = time.time()   # an open Lumi page asks for something every 15 s
         sent = self.headers.get("X-Studio-Token", "")
         if not sent and "?" in self.path:
             sent = urllib.parse.parse_qs(self.path.split("?", 1)[1]).get("t", [""])[0]
@@ -571,13 +762,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {"error": "Not allowed."})
             return self._json(200, {"token": TOKEN})
         if self.path == "/api/config":
-            return self._json(200, {"output_dir": DATA["output_dir"], "default_output_dir": DEFAULT_OUTPUT_DIR, "all_ages": True})
+            return self._json(200, {"output_dir": DATA["output_dir"], "default_output_dir": DEFAULT_OUTPUT_DIR, "all_ages": True,
+                                    "phone": self.phone is None})
+        if self.path == "/api/phone":
+            return self._json(200, phone.state())
+        if self.path == "/api/phone/now":
+            return self._json(200, {"items": self._working_now()})
+        if self.path.startswith("/api/changes?"):
+            return self._changes()
+        if self.path.startswith("/api/reply/"):
+            r = jobs.reply(self.path.rsplit("/", 1)[1])
+            return self._json(200, r.public()) if r else self._json(404, {"error": "This reply isn't here any more."})
         if self.path == "/api/code/workspaces":
             return self._json(200, {"workspaces": DATA["workspaces"]})
         if self.path == "/api/safety":
             return self._json(200, safety.checker_status())
         if self.path == "/api/services":
             return self._json(200, services.state)
+        if self.path == "/api/getmodels":
+            return self._json(200, getmodels.state(look_again()))
         if self.path.startswith("/api/imginfo?"):
             return self._image_info()
         if self.path.startswith("/api/chatimg/"):
@@ -585,10 +788,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             path = os.path.join(CHAT_IMG_DIR, fid)
             if not CHAT_IMG_ID.match(fid) or not os.path.isfile(path):
                 return self.send_error(404)
-            with open(path, "rb") as f:
-                data = f.read()
+            w = thumb_width(self.path)
+            data = thumb_bytes(path, w) if w else None
+            ctype = "image/jpeg" if data else mimetypes.guess_type(path)[0] or "image/png"
+            if data is None:
+                with open(path, "rb") as f:
+                    data = f.read()
             self.send_response(200)
-            self.send_header("Content-Type", mimetypes.guess_type(path)[0] or "image/png")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "max-age=31536000, immutable")
             self.end_headers()
@@ -611,9 +818,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             html = f.read().replace("</head>", f'<meta name="studio-token" content="{TOKEN}">\n</head>', 1)
         # Saved chats/settings go into the page before app.js runs, so they're available immediately.
         # "</" is escaped so text inside a chat can't close the script tag.
-        store = json.dumps(store_read_all(), ensure_ascii=False).replace("</", "<\\/")
+        with sync.lock:
+            values, about = store_read_all(), sync.revisions()
+        close_cut_off(values)
+        store = json.dumps(values, ensure_ascii=False).replace("</", "<\\/")
+        about = json.dumps(about).replace("</", "<\\/")
         html = html.replace('<script src="app.js"></script>',
-                            f'<script>window.__STORE__ = {store};</script>\n<script src="app.js"></script>', 1)
+                            f'<script>window.__STORE__ = {store}; window.__SYNC__ = {about};</script>\n<script src="app.js"></script>', 1)
+        if self.phone:
+            me = json.dumps({"pc": phone.pc_name(), "phone": self.phone["name"], "code": phone.code_allowed()})
+            html = html.replace("</head>", f'<meta name="lumi-remote" content="{escape(me, quote=True)}">\n</head>', 1)
         data = html.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -626,13 +840,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         up = self._upstream()
         if up:
+            if self.path == "/ollama/api/chat" and self.headers.get("X-Lumi-Reply"):
+                return self._recorded_reply(*up)
             return self._proxy("POST", *up)
         routes = {"/api/config": self._set_config, "/api/save": self._save_image, "/api/delete": self._delete_files,
                   "/api/code/workspaces": self._set_workspaces, "/api/code/pick": self._pick_folder,
                   "/api/code/tool": self._code_tool, "/api/code/attach": self._code_attach, "/api/code/session": self._save_session,
                   "/api/code/session/delete": self._delete_session, "/api/services/start": self._start_service,
+                  "/api/getmodels/do": self._getmodels_do,
                   "/api/train/do": self._train_post, "/api/store": self._store_post,
-                  "/api/chatimg": self._chatimg_post, "/api/rp/do": self._rp_post, "/api/quit": self._quit}
+                  "/api/chatimg": self._chatimg_post, "/api/rp/do": self._rp_post, "/api/quit": self._quit,
+                  "/api/phone/do": self._phone_do, "/api/reply/stop": self._stop_reply, "/api/image/watch": self._watch_image,
+                  "/api/activity": self._activity, "/api/activity/answer": self._activity_answer}
         route = self.path.split("?", 1)[0]   # a sendBeacon save carries the token as ?t=
         if route in routes:
             try:
@@ -690,19 +909,35 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(404, {"error": "Session not found"})
 
     def _save_session(self, body):
-        path = self._session_path(body.get("id"))
-        os.makedirs(SESSIONS_DIR, exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(body, f)
-        os.replace(tmp, path)
-        return self._json(200, {"ok": True})
+        page, out = self._page(), {"ok": True}
+        with sync.lock:
+            path = self._session_path(body.get("id"))
+            os.makedirs(SESSIONS_DIR, exist_ok=True)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    old = json.load(f)
+            except (OSError, ValueError):
+                old = {}
+            rev = int(old.get("rev") or 0)
+            if rev > int(body.get("rev") or 0) and sync.writer("code", body["id"]) != page:
+                # Worked on somewhere else since this page read it: keep both, as two sessions.
+                body.update(id=uuid.uuid4().hex[:16], title=sync.copy_title(body.get("title"), self._device()), titleSet=True)
+                path, rev = self._session_path(body["id"]), 0
+                out["copied"] = {"id": body["id"], "title": body["title"]}
+            body["rev"] = out["rev"] = rev + 1
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(body, f)
+            os.replace(tmp, path)
+            sync.mark("code", body["id"], page)
+        return self._json(200, out)
 
     def _delete_session(self, body):
         recycle.to_recycle_bin(self._session_path(body.get("id")))   # to the Recycle Bin, with its attachments
         sid = re.sub(r"[^\w-]", "", str(body.get("id") or ""))
         if sid:
             recycle.to_recycle_bin(os.path.join(CODE_ATT_DIR, sid))
+            sync.mark("code", sid, self._page(), gone=True)
         return self._json(200, {"ok": True})
 
     def _code_attach(self, body):
@@ -783,7 +1018,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if sub == "state":
                 return self._json(200, roleplay.state())
             if sub.startswith("chat/"):
-                return self._json(200, roleplay.load_chat(sub[5:]))
+                c = roleplay.load_chat(sub[5:])
+                c["messages"] = [m for m in c.get("messages") or [] if not m.get("drawing") or jobs.drawing(m.get("id"))]
+                for m in c.get("messages") or []:
+                    r = jobs.reply(m.get("id")) if m.get("streaming") else None
+                    if m.get("streaming") and not (r and r.state == "running"):   # cut off: Lumi was closed in the middle
+                        del m["streaming"]
+                        if not m.get("content"):
+                            m["error"] = "this reply was cut off before it was done."
+                return self._json(200, c)
             if sub.startswith("img/"):
                 pid, _, fn = urllib.parse.unquote(sub[4:]).partition("/")
                 path = roleplay.image_path(pid, fn)
@@ -809,28 +1052,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         a = body.get("action")
         try:
             if a == "persona_save":
-                return self._json(200, roleplay.save_persona(body.get("persona")))
+                p = roleplay.save_persona(body.get("persona"))
+                sync.mark("persona", p["id"], self._page())
+                return self._json(200, p)
             if a == "persona_delete":
-                return self._json(200, roleplay.delete_persona(body.get("id")))
+                r = roleplay.delete_persona(body.get("id"))
+                sync.mark("persona", body["id"], self._page(), gone=True)
+                return self._json(200, r)
             if a == "chat_save":
-                return self._json(200, roleplay.save_chat(body.get("chat")))
+                with sync.lock:
+                    c, page = body.get("chat"), self._page()
+                    cid = c.get("id") if isinstance(c, dict) else None
+                    r = roleplay.save_chat(c, stale_ok=sync.writer("rp", cid) == page, device=self._device())
+                    sync.mark("rp", r["header"]["id"], page)
+                return self._json(200, r)
             if a == "chat_delete":
                 roleplay.delete_chat(body.get("id"))
+                sync.mark("rp", body["id"], self._page(), gone=True)
                 return self._json(200, {"ok": True})
             if a == "image_from_comfy":
-                # a picture ComfyUI just made (temp preview) is copied into the character's folder,
-                # not into the gallery or the image output folder
-                q = urllib.parse.urlencode({"filename": body.get("filename", ""), "subfolder": body.get("subfolder", ""),
-                                            "type": body.get("type", "temp")})
-                try:
-                    with urllib.request.urlopen(f"{COMFY_URL}/view?{q}", timeout=60) as r:
-                        raw = r.read()
-                except (urllib.error.URLError, OSError) as e:
-                    return self._json(502, {"error": down_msg("ComfyUI", e)})
-                ok, why = safety.picture_check(raw)
-                if not ok:
-                    raise roleplay.RPError(safety.PICTURE_MESSAGES[why])
-                return self._json(200, roleplay.add_image(body.get("persona"), raw, body.get("meta")))
+                p = jobs.picture(str(body.get("prompt_id") or ""))
+                r = p.save_once(body, save_persona_image) if p else save_persona_image(body)
+                if r.get("error"):
+                    raise roleplay.RPError(r["error"])
+                return self._persona_changed(body, r)
             if a == "image_upload":
                 data = body.get("data") or ""
                 if data.startswith("data:") and "," in data[:200]:
@@ -842,14 +1087,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 ok, why = safety.picture_check(raw)
                 if not ok:
                     raise roleplay.RPError(safety.PICTURE_MESSAGES[why])
-                return self._json(200, roleplay.add_image(body.get("persona"), raw, body.get("meta")))
+                return self._persona_changed(body, roleplay.add_image(body.get("persona"), raw, body.get("meta")))
             if a == "image_portrait":
-                return self._json(200, roleplay.set_portrait(body.get("persona"), body.get("file")))
+                return self._persona_changed(body, roleplay.set_portrait(body.get("persona"), body.get("file")))
             if a == "image_delete":
-                return self._json(200, roleplay.delete_image(body.get("persona"), body.get("file")))
+                return self._persona_changed(body, roleplay.delete_image(body.get("persona"), body.get("file")))
         except roleplay.RPError as e:
             return self._json(400, {"error": str(e)})
         return self._json(400, {"error": "unknown action"})
+
+    def _persona_changed(self, body, r):
+        sync.mark("persona", body.get("persona"), self._page())
+        return self._json(200, r)
 
     def _image_info(self):
         """Settings embedded in a generated image. ?src= is the image URL the page shows."""
@@ -877,15 +1126,123 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(400, {"error": str(e) if "Lumi" in str(e) else f"not an image: {e}"})
 
     def _store_post(self, body):
-        """Save one or more keys: {"items": {key: value-or-null}}."""
-        items = body.get("items") or {}
-        bad = [k for k in items if not STORE_KEY.match(k)]
+        """Save what a page changed: {"lists": …, "fields": …} (see sync.py) and {"items": {key: value-or-null}}."""
+        items, fields, lists = body.get("items") or {}, body.get("fields") or {}, body.get("lists") or {}
+        bad = [k for k in (*items, *fields) if not STORE_KEY.match(k)] + [k for k in lists if k not in sync.LISTS] \
+            + [k for k in fields if k != "settings"]
         if bad:
             return self._json(400, {"error": f"bad key {bad[0]!r}"})
-        with _lock:
-            for k, v in items.items():
-                store_write(k, v)
-        return self._json(200, {"ok": True, "saved": len(items)})
+        if self.phone:
+            items = {k: v for k, v in items.items() if k in PHONE_KEYS}
+        page, out = self._page(), {"ok": True}
+        with sync.lock:
+            if lists:
+                out["lists"] = sync.save_lists(lists, page, self._device())
+            if fields:
+                out["fields"] = sync.save_fields(fields, page)
+            if items:
+                sync.save_items(items, page, self._device())
+        return self._json(200, out)
+
+    # ---- several devices
+    phone = None   # on a request from a paired phone: that phone. The PC's own window has none.
+
+    def _page(self):
+        """The id a page gives itself when it loads, so it isn't told about its own changes."""
+        p = self.headers.get("X-Lumi-Client") or ""
+        if not p and "?" in self.path:   # a save sent while leaving can't carry headers
+            p = urllib.parse.parse_qs(self.path.split("?", 1)[1]).get("p", [""])[0]
+        return p if re.fullmatch(r"[A-Za-z0-9_-]{4,64}", p) else ""
+
+    def _device(self):
+        return self.phone["name"] if self.phone else "the PC"
+
+    def _code_ok(self):
+        return self.phone is None or phone.code_allowed()
+
+    def _changes(self):
+        q = urllib.parse.parse_qs(self.path.split("?", 1)[1])
+        try:
+            since = int(q.get("since", ["0"])[0])
+        except ValueError:
+            since = 0
+        out = sync.changes(since, self._page())
+        if self._code_ok():
+            out["approvals"] = jobs.approvals(self._page())
+        else:
+            out["ids"].pop("code", None)
+        return self._json(200, out)
+
+    def _working_now(self):
+        out = jobs.running(self._code_ok())
+        job = trainer.current()
+        if job and job.get("status") in ("starting", "running", "stopping"):
+            p = job.get("progress") or {}
+            pct = p.get("pct")
+            out.insert(0, {"kind": "train", "label": "Training a LoRA", "view": "train", "pct": pct,
+                           "detail": f"{job.get('name')}, " + (f"{pct:.0f}% done" if pct else "getting ready")})
+        return out
+
+    def _phone_do(self, body):
+        if self.phone:
+            if body.get("action") != "leave":
+                return self._json(403, {"error": "Only the PC can change phone access."})
+            phone.remove(self.phone["id"])
+            return self._json(200, {"ok": True})
+        return self._json(200, phone.do(body))
+
+    def _stop_reply(self, body):
+        return self._json(200, {"ok": jobs.stop_reply(str(body.get("id") or ""))})
+
+    def _watch_image(self, body):
+        """Follow a picture ComfyUI is making, so it is saved even if the page that asked for it is gone."""
+        pid = str(body.get("id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", pid):
+            return self._json(400, {"error": "bad picture id"})
+        tag = str(body.get("tag") or "image")
+        info = {k: body.get(k) for k in ("entry", "chat", "label", "view", "persona")}
+        info["page"], who = self._page(), info["persona"]
+        if isinstance(who, dict):
+            def save(im): return save_persona_image({**im, "persona": who.get("id"), "meta": who.get("meta")})
+        else:
+            def save(im): return save_comfy_image({**im, "tag": tag})
+        jobs.watch_picture(pid, info, comfy_json, save, finish_picture)
+        return self._json(200, {"ok": True})
+
+    def _activity(self, body):
+        page = self._page()
+        if not page:
+            return self._json(400, {"error": "no page id"})
+        ans = jobs.report(page, body.get("items") or [], body.get("approvals") or [], min(25, float(body.get("wait") or 0)))
+        return self._json(200, {"answers": ans})
+
+    def _activity_answer(self, body):
+        kind = body.get("type")
+        if kind not in ("once", "always", "deny"):
+            return self._json(400, {"error": "unknown answer"})
+        ok = jobs.answer(str(body.get("page") or ""), str(body.get("id") or ""), {"type": kind, "feedback": str(body.get("feedback") or "")[:2000]})
+        return self._json(200, {"ok": True}) if ok else self._json(409, {"error": "This was answered already, or the agent has stopped."})
+
+    def _recorded_reply(self, name, url):
+        """A chat reply that is finished and saved even if the page goes away. All checks are in _proxy, as always:
+        this only keeps a copy of what is sent to the page."""
+        try:
+            info = json.loads(urllib.parse.unquote(self.headers.get("X-Lumi-Reply") or ""))
+            rid = info["id"]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", rid):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            return self._proxy("POST", name, url)
+        info["page"] = self._page()
+        reply = jobs.begin_reply(rid, info)
+        plain, self.wfile = self.wfile, jobs.Tee(self.wfile, reply)
+        try:
+            self._proxy("POST", name, url)
+        except jobs.Stopped:
+            pass
+        finally:
+            tee, self.wfile = self.wfile, plain
+            jobs.end_reply(reply, tee, save_reply)
 
     def _train_post(self, body):
         a = body.get("action")
@@ -1002,8 +1359,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         name = body.get("name")
         if name not in ("ollama", "comfy"):
             return self._json(400, {"error": "unknown service"})
-        services.start(name, DATA["services"], OLLAMA_URL, COMFY_URL, os.path.join(APP_DIR, "logs"))
+        services.start(name, look_again(), OLLAMA_URL, COMFY_URL, os.path.join(APP_DIR, "logs"))
         return self._json(200, services.state)
+
+    def _getmodels_do(self, body):
+        """The setup's and the model guide's buttons: install, download, search, open a folder."""
+        def installed(name):
+            look_again()
+            services.start(name, DATA["services"], OLLAMA_URL, COMFY_URL, os.path.join(APP_DIR, "logs"))
+        try:
+            more = getmodels.do(body, look_again(), installed)
+        except getmodels.GuideError as e:
+            return self._json(400, {"error": str(e)})
+        return self._json(200, {**getmodels.state(DATA["services"]), **more})
 
     def _pick_folder(self, body):
         return self._json(200, {"path": code_tools.pick_folder()})
@@ -1051,32 +1419,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def _save_image(self, body):
         """Copy a finished ComfyUI image into the output folder and register it."""
-        q = urllib.parse.urlencode({"filename": body.get("filename", ""), "subfolder": body.get("subfolder", ""),
-                                    "type": body.get("type", "temp")})
-        with urllib.request.urlopen(f"{COMFY_URL}/view?{q}", timeout=60) as r:
-            data = r.read()
-        ok, why = safety.picture_check(data)
-        if not ok:
-            return self._json(400, {"error": safety.PICTURE_MESSAGES[why]})
-        ext = os.path.splitext(body.get("filename", ""))[1].lower()
-        ext = ext if ext in IMAGE_EXTS else ".png"
-        tag = re.sub(r"[^A-Za-z0-9_-]+", "-", body.get("tag") or "image").strip("-")[:30] or "image"
-        out_dir = DATA["output_dir"]
-        os.makedirs(out_dir, exist_ok=True)
-        stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
-        with _lock:
-            n = 1
-            while True:
-                path = os.path.join(out_dir, f"{stamp}_{tag}_{n}{ext}")
-                if not os.path.exists(path):
-                    break
-                n += 1
-            with open(path, "xb") as f:
-                f.write(data)
-            fid = uuid.uuid4().hex
-            DATA["files"][fid] = path
-            save_data(DATA)
-        return self._json(200, {"id": fid, "url": f"/files/{fid}", "path": path})
+        p = jobs.picture(str(body.get("prompt_id") or ""))
+        r = p.save_once(body, save_comfy_image) if p else save_comfy_image(body)
+        return self._json(400 if r.get("error") else 200, r)
 
     def _delete_files(self, body):
         """Delete images the app made. Accepts registry ids; for entries whose registry record was lost,
@@ -1452,6 +1797,122 @@ def held_card(why):
     return _HELD[why]
 
 
+class PhoneHandler(Handler):
+    """Requests that came in on the addresses phones use. Everything is refused unless it is listed here."""
+    kind = "home"
+    timeout = 60   # a connection that stops sending doesn't stay open for ever
+
+    # what the pairing page needs before a phone is paired
+    OPEN = {"/pair", "/pair.js", "/style.css", "/manifest.webmanifest"}
+    OPEN_FILES = re.compile(r"/(?:fonts/[A-Za-z0-9_,-]+\.ttf|assets/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?:\.[A-Za-z0-9_-]+)*\.(?:svg|png|webp|css))")
+    GET = {"/", "/index.html", "/session-token", "/api/config", "/api/safety", "/api/services", "/api/imginfo", "/api/changes",
+           "/api/phone/now"}
+    GET_UNDER = ("/files/", "/api/chatimg/", "/api/train/", "/api/rp/", "/api/reply/", "/ollama/", "/comfy/")
+    POST = {"/api/save", "/api/delete", "/api/services/start", "/api/train/do", "/api/store", "/api/chatimg", "/api/rp/do",
+            "/api/phone/do", "/api/reply/stop", "/api/image/watch"}
+    POST_UNDER = ("/ollama/", "/comfy/")
+    # the only Ollama and ComfyUI calls a phone may make: the ones Lumi's own pages use
+    AI_CALLS = re.compile(r"(?!.*(?:\.\.|%2e))/(?:ollama/api/(?:chat|generate|ps|tags|show|version)|comfy/(?:prompt|view|queue|"
+                          r"interrupt|free|system_stats|upload/image|history(?:/.*)?|object_info(?:/.*)?))", re.I)
+    # only with "Let phones use the Code tab" on. /api/code/pick opens a window on the PC, so it is never here.
+    CODE_GET, CODE_GET_UNDER = {"/api/code/workspaces", "/api/code/sessions"}, ("/api/code/session/",)
+    CODE_POST = {"/api/code/workspaces", "/api/code/tool", "/api/code/attach", "/api/code/session", "/api/code/session/delete",
+                 "/api/activity", "/api/activity/answer"}
+    STATIC = re.compile(r"/[A-Za-z0-9_-]+\.(?:js|css|html|webmanifest)")
+
+    def end_headers(self):
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
+    def _no(self, status, text):
+        self.close_connection = True
+        if status == 401 and self.command == "GET" and self.path.split("?")[0] in ("/", "/index.html"):
+            self.send_response(302)
+            self.send_header("Location", "/pair")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self._json(status, {"error": text})
+        return False
+
+    def _guard(self):
+        route = self.path.split("?", 1)[0]
+        host = (self.headers.get("Host") or "").lower()
+        if host not in phone.hosts(self.kind):
+            return self._no(403, "Bad host")
+        origin = self.headers.get("Origin")
+        if origin and urllib.parse.urlsplit(origin).netloc.lower() != host:   # another website
+            return self._no(403, "Not allowed.")
+        if self.command in ("GET", "HEAD") and (route in self.OPEN or self.OPEN_FILES.fullmatch(route)):
+            return True
+        if self.command == "POST" and route == "/api/pair":
+            return True
+        self.phone = phone.phone_for(self.headers.get("Cookie"))
+        if not self.phone:
+            return self._no(401, "This phone isn't paired with the PC. Pair it again with a new code.")
+        code = phone.code_allowed()
+        if self.command == "GET":
+            ok = route in self.GET or route.startswith(self.GET_UNDER) or self.STATIC.fullmatch(route)
+            needs_code = route in self.CODE_GET or route.startswith(self.CODE_GET_UNDER)
+        elif self.command == "POST":
+            ok = route in self.POST or route.startswith(self.POST_UNDER)
+            needs_code = route in self.CODE_POST
+        else:
+            ok = needs_code = False
+        if needs_code and not code:
+            return self._no(403, "The Code tab is off for phones. Turn it on in Settings on the PC, under Your phone.")
+        if (not ok and not needs_code) or (route.startswith(self.POST_UNDER) and not self.AI_CALLS.fullmatch(route)):
+            return self._no(403, "This can only be done on the PC.")
+        # From here on the checks are the ones the PC's own window goes through, including the page's token.
+        return self._token_ok()
+
+    def do_GET(self):
+        if self.path.split("?", 1)[0] == "/pair":
+            if self._guard():
+                self.path = "/pair.html"
+                http.server.SimpleHTTPRequestHandler.do_GET(self)
+            return
+        return super().do_GET()
+
+    def do_HEAD(self):
+        if self._guard():
+            super().do_HEAD()
+
+    def do_POST(self):
+        if self.path == "/api/pair":
+            return self._pair() if self._guard() else None
+        return super().do_POST()
+
+    def _pair(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(n)) if 0 < n < 2000 else {}
+            body = body if isinstance(body, dict) else {}
+        except ValueError:
+            body = {}
+        token, why = phone.pair(body.get("code"), body.get("name"))
+        if not token:
+            return self._no(400, why)
+        data = json.dumps({"pc": phone.pc_name()}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Set-Cookie", phone.cookie(token, self.kind == "away"))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class AwayHandler(PhoneHandler):
+    kind = "away"
+
+
+def phone_server(ip, port, kind):
+    httpd = Server((ip, port), AwayHandler if kind == "away" else PhoneHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     # On Windows, SO_REUSEADDR lets a second Lumi bind the same port as a running one; requests then land on
@@ -1466,7 +1927,9 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     def server_bind(self):
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # HTTPServer would also look up the address's name here, which takes seconds on a home network. Nothing uses it.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 LAST_HIT = 0.0
@@ -1531,6 +1994,11 @@ def _quit_when_window_closes(proc, httpd):
     httpd.shutdown()
 
 
+def save_phone():
+    with _lock:
+        save_data(DATA)
+
+
 def main():
     if sys.stdout is None or sys.stderr is None:   # started with pythonw (no console): keep a log instead
         os.makedirs(os.path.join(APP_DIR, "logs"), exist_ok=True)
@@ -1557,6 +2025,7 @@ def main():
     print(f"  ComfyUI -> {COMFY_URL}")
     print(f"  Images  -> {DATA['output_dir']}")
     print("Press Ctrl+C to stop.")
+    phone.init(DATA.setdefault("phone", {}), save_phone, phone_server, PORT)
     save_data(DATA)  # persist the detected service settings so they can be edited
     threading.Thread(target=tidy_thumbs, daemon=True).start()
     trainer.empty_set_aside()   # left over if Lumi didn't close properly last time

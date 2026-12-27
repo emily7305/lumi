@@ -7,7 +7,7 @@
    How a character is played:
    - The system message is built only from the character's own fields (a labelled character sheet), plus this chat's
      starting situation and memory. There is no shared behaviour prompt: one line names who is who, the rest is the
-     user's words. Lumi's fields are fixed in code below; custom characters come from the wizard.
+     user's words. A short reminder of the Writing settings goes with the newest message (writingReminder). Lumi's fields are fixed in code below; custom characters come from the wizard.
    - Memory never rewrites the story. Recent messages go to the model word for word (as many as fit); older ones stay
      in the chat and reach the model through pinned moments (always, word for word), memory notes (short facts kept
      per chat, chosen by relevance when they don't all fit) and the current scene. Notes are written in the background
@@ -116,7 +116,7 @@ async function getChat(id) {
   return c;
 }
 function normalizeChat(c) {
-  c.messages = (c.messages || []).filter(m => !(m.role === 'picture' && m.drawing));
+  c.messages ||= [];   // the server leaves out pictures nobody is drawing any more
   c.memory ||= {};
   c.memory.notes ||= [];
   c.memory.scene ||= '';
@@ -124,19 +124,36 @@ function normalizeChat(c) {
   return c;
 }
 /** Save soon (debounced): every edit, pin, note and finished reply ends up here. */
-function saveChat(c, now = false) {
+const saving = new Map();   // chat id -> the save under way
+function saveChat(c, now = false, again = false) {
   c.updated = Date.now();
   clearTimeout(saveTimers.get(c.id));
   const run = async () => {
     saveTimers.delete(c.id);
+    const before = saving.get(c.id);
+    let done; saving.set(c.id, new Promise(res => { done = res; }));
+    await before;   // one save at a time, each from the version the last one gave
     try {
-      const r = await post('chat_save', { chat: c });
+      const sent = JSON.stringify(c), r = await post('chat_save', { chat: again ? { ...c, again: true } : c });
       c.rev = r.rev;
+      if (r.copied) {   // both devices wrote something different: this one goes on as its own chat
+        const old = c.id, title = c.title;
+        c.id = r.copied.id; c.title = r.copied.title;
+        rp.chats.delete(old); rp.chats.set(c.id, c);
+        if (rp.view.id === old) { rp.view.id = c.id; LS.set('rpView', rp.view); }
+        if (streamingId === old) streamingId = c.id;
+        toast(`“${title}” was also changed on another device. Yours is kept as “${c.title}”.`, { kind: 'warn' });
+        rp.headers = (await api('/api/rp/state')).chats || rp.headers;
+      } else if (r.merged && JSON.stringify(c) === sent) {
+        takeOver(c, r.merged); normalizeChat(c);
+        if (curChat() === c && streamingId !== c.id) { renderChat(); renderMem(); }
+      }
       const i = rp.headers.findIndex(h => h.id === c.id);
       if (i >= 0) rp.headers.splice(i, 1);
       rp.headers.unshift(r.header);
       renderSide();
     } catch (e) { toastError("Couldn't save the roleplay chat. Lumi tries again with your next change", e); }
+    finally { done(); }
   };
   if (now) return run();
   saveTimers.set(c.id, setTimeout(run, 600));
@@ -146,7 +163,7 @@ window.addEventListener('pagehide', () => {
   for (const [id, t] of saveTimers) {
     clearTimeout(t);
     const c = rp.chats.get(id);
-    if (c) navigator.sendBeacon(`/api/rp/do?t=${encodeURIComponent(STUDIO_TOKEN)}`, new Blob([JSON.stringify({ action: 'chat_save', chat: c })], { type: 'application/json' }));
+    if (c) navigator.sendBeacon(`/api/rp/do?t=${encodeURIComponent(STUDIO_TOKEN)}&p=${PAGE_ID}`, new Blob([JSON.stringify({ action: 'chat_save', chat: c })], { type: 'application/json' }));
   }
 });
 async function savePersona(p) {
@@ -187,6 +204,19 @@ function sheet(p, user = userName()) {
   ].filter(Boolean).join('\n\n');
 }
 
+/** The Writing settings again, beside the newest message. A model copies the replies it has just read, so without this
+ *  short replies lead to shorter ones, and in the end to empty ones. It is only sent, never saved in the chat. */
+function writingReminder(p) {
+  const S = p.setup || {}, name = nameOf(p);
+  const length = { short: 'a few lines', medium: 'one or two full paragraphs, even if earlier replies were shorter',
+    long: 'several full paragraphs, even if earlier replies were shorter' }[S.length];
+  const plain = /\b(no|not|without|never|avoid|don['’]t)\b[^.\n]{0,30}\b(italics?|asterisks?)\b/i.test(S.styleNotes || '');   // the character's own style notes ask for no italics
+  return `[Writing reminder, not part of the story: write ${name}'s next reply${length ? ` in ${length}` : ''}`
+    + `${{ first: ', in first person', third: ', in third person' }[S.person] || ''}.`
+    + (plain ? '' : ' Put actions and descriptions in *italics* between asterisks, and spoken words outside them.')
+    + ` Follow the Writing section. Keep the story's language, and don't mention this reminder.]`;
+}
+
 /** Everything sent before the next reply, sized to the context window. Cheap: no model call, nothing rewritten. */
 function buildContext(c) {
   const p = persona(c.personaId) || persona(LUMI_ID);
@@ -218,7 +248,8 @@ function buildContext(c) {
 
   // recent messages word for word, newest first until the window is full; pinned ones that fall out go into the system part
   const speaker = m => m.role === 'user' ? user : name;
-  let avail = max - reserve - est(base) - est(scene) - est(notesBlock);
+  const reminder = writingReminder(p);
+  let avail = max - reserve - est(base) - est(scene) - est(notesBlock) - est(reminder);
   let start = msgs.length, used = 0;
   for (let i = msgs.length - 1; i >= 0; i--) {
     const t = est(textOf(msgs[i]));
@@ -237,6 +268,9 @@ function buildContext(c) {
   const system = [base, scene, notesBlock, pinBlock].filter(Boolean).join('\n\n');
   const window = msgs.slice(start);
   const out = [{ role: 'system', content: system }, ...window.map(m => ({ role: m.role, content: textOf(m) }))];
+  // An empty Send ends on the character's own message, which a model takes as finished. So it gets a turn to answer.
+  if (out.at(-1).role === 'user') out.at(-1).content += '\n\n' + reminder;
+  else out.push({ role: 'user', content: `[Go on with the story.]\n\n${reminder}` });
   const rawEst = out.reduce((t, m) => t + estimateTokens(m.content) + 4, 0);
   return {
     messages: out, base, rawEst, firstId: window[0]?.id, total: msgs.length, inWindow: window.length,
@@ -273,7 +307,7 @@ function renderSide() {
       <span class="t">${h.id === streamingId ? '<span class="live-dot" title="Replying"></span>' : ''}${esc(h.title)}<small>${esc(nameOf(persona(h.personaId)))} · ${esc(fmtWhen(h.updated))}</small></span>
       <button class="x" title="Rename chat" aria-label="Rename chat ${esc(h.title)}" data-ren="${esc(h.id)}" data-asset="A017">Rename</button>
       <button class="x" title="Delete chat" aria-label="Delete chat ${esc(h.title)}" data-del="${esc(h.id)}" data-asset="A018">Delete</button></div>`;
-  }).join('') || `<div class="pad-s muted small">${q ? 'No roleplay chat matches that.' : 'No roleplay chats yet.'}</div>`;
+  }).join('') || `<div class="muted small mt-1">${q ? 'No roleplay chat matches that.' : 'No roleplay chats yet.'}</div>`;
 }
 $('#rpChars').addEventListener('click', e => {
   const b = e.target.closest('[data-char]'); if (!b) return;
@@ -364,7 +398,7 @@ function renderCharPage() {
       ${chats.length ? `<div class="rp-chatcards">${chats.map(h => `<button type="button" class="rp-chatcard" data-open="${esc(h.id)}">
           <span class="rp-cc-top"><b>${esc(h.title)}</b><small>${esc(fmtWhen(h.updated))} · ${h.count} message${h.count === 1 ? '' : 's'}</small></span>
           <span class="rp-cc-last">${esc(h.last || '')}</span></button>`).join('')}</div>`
-        : `<p class="muted">No chats yet. Start one and ${esc(name)} opens with ${isLumi ? 'her' : 'their'} greeting.</p>`}
+        : `<p class="muted">No chats yet.</p>`}
     </section>
     <section class="rp-sec" aria-labelledby="rpPicsH"><h3 id="rpPicsH">Pictures <span class="muted small">${p.images?.length || 0}</span></h3><div id="rpPagePics"></div></section>`;
   renderPics($('#rpPagePics'), p);
@@ -383,7 +417,7 @@ $('#rpCharPage').addEventListener('click', async e => {
     const copy = structuredClone(p);
     Object.assign(copy, { id: uid(), images: [], portrait: null, created: Date.now() });
     copy.look.name = `${nameOf(p)} (copy)`.slice(0, 60);
-    try { const s = await savePersona(copy); renderSide(); openWizard(s); toast('Made a copy without the pictures. Change what you like.'); }
+    try { const s = await savePersona(copy); renderSide(); openWizard(s); toast('Copied the character without its pictures.'); }
     catch (err) { toastError("Couldn't copy the character", err); }
   } else if (b.dataset.cp === 'del') {
     const n = rp.headers.filter(h => h.personaId === p.id).length;
@@ -416,8 +450,8 @@ document.addEventListener('pointerdown', e => {
 async function startChat(pid) {
   const p = persona(pid); if (!p) return;
   if (!youName()) {
-    const n = await askText('What should characters call you?', '', { ok: 'Save', label: 'Your name in stories',
-      message: 'They use it in greetings and replies. You can change it later in Settings, under You.',
+    const n = await askText('Your name', '', { ok: 'Save', label: 'Your name in stories',
+      message: 'Characters use this name for you. You can change it in Settings, under You.',
       validate: v => v.length > 40 ? 'Keep it under 40 characters.' : '' });
     if (n) { settings.you.name = n; LS.set('settings', settings); if (typeof fillSettingsForm === 'function') fillSettingsForm(); }
   }
@@ -535,7 +569,7 @@ function msgHtml(c, m, i, name, p) {
   return `<div class="msg ${m.role === 'user' ? 'user' : 'assistant'}${m.pinned ? ' pinned' : ''}" data-mid="${esc(m.id)}" data-idx="${i}">
     ${m.role === 'user' ? youAvatarHtml(' rp-av') : avatarHtml(p)}
     <div class="body"><div class="who">${who}${pin}${alts}<span class="actions">${acts}</span></div>
-    <div class="content">${contentHtml(m)}</div><div class="meta">${esc(m.stats || '')}</div></div></div>`;
+    <div class="content">${contentHtml(m, !!m.streaming)}</div><div class="meta">${esc(m.stats || '')}</div></div></div>`;
 }
 // ---- Story text layout. Models often write *actions* and "speech" in one run-on paragraph, which makes it hard
 // to tell narration from what a character says. Each *action* that stands between sentences gets its own line,
@@ -641,11 +675,16 @@ function autosizeRp() { promptEl.style.height = 'auto'; if (promptEl.scrollHeigh
 promptEl.addEventListener('input', autosizeRp);
 promptEl.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
 $('#rpSend').onclick = send;
-$('#rpStop').onclick = () => abort?.abort();
+$('#rpStop').onclick = () => {
+  if (abort) return abort.abort();
+  const m = curChat()?.messages.at(-1);   // a reply this page only follows
+  if (m?.streaming) stopReply(m.id);
+};
 async function send() {
   const c = curChat(); if (!c) return;
   if (abort) { flashPlaceholder(streamingId === c.id ? 'Still writing. Wait for it, or press Stop.' : 'Another roleplay chat is still replying.'); return; }
   const text = promptEl.value.trim();
+  if (c.messages.at(-1)?.streaming) { toast('This chat is getting a reply on another device. Your message is still in the box.', { kind: 'warn' }); return; }
   if (!$('#rpModel').value) return toastError(null, 'No chat model is available yet, so your message is still in the box. Is Ollama running? Start it, then send again.');
   if (sceneDraw) { toast('Replies wait until the picture is done. Your message is still in the box.'); return; }
   if (!text) {   // an empty Send lets the character go on
@@ -662,6 +701,7 @@ function flashPlaceholder(t) { const ph = promptEl.placeholder; promptEl.placeho
 
 // ---- one streamed reply
 async function runReply(c, { regen = false } = {}) {
+  if (c.messages.at(-1)?.streaming) return toast('This chat is getting a reply on another device. Wait for it first.');
   const model = $('#rpModel').value;
   if (!model) return;
   if (sceneDraw) { toast('Replies wait until the picture is done.'); return; }
@@ -695,49 +735,72 @@ async function runReply(c, { regen = false } = {}) {
   };
   announce(`${nameOf(persona(c.personaId))} is replying`);
   const body = { model, messages: ctx.messages, stream: true, think: false, keep_alive: settings.keep_alive || '10m',
-    options: { temperature: +settings.rp.temperature, num_ctx: +settings.num_ctx || 32768, ...(settings.rp.maxReply > 0 ? { num_predict: +settings.rp.maxReply } : {}) } };
+    // the penalty keeps the same phrases from coming back in every reply; Ollama alone looks back only 64 tokens
+    options: { temperature: +settings.rp.temperature, repeat_penalty: 1.1, repeat_last_n: 2048, num_ctx: +settings.num_ctx || 32768, ...(settings.rp.maxReply > 0 ? { num_predict: +settings.rp.maxReply } : {}) } };
+  let asked = false, complete = false;
+  const finish = j => {
+    const tps = j.eval_count > 1 && j.eval_duration ? (j.eval_count / (j.eval_duration / 1e9)).toFixed(1) : null;
+    msg.stats = j.lumi_blocked ? 'Held by a content check' : [`${j.eval_count || 0} tokens`, tps && `${tps} tok/s`].filter(Boolean).join(' · ');
+    if (j.prompt_eval_count && ctx.rawEst) c.ratio = Math.min(2.5, Math.max(0.5, j.prompt_eval_count / ctx.rawEst));
+    c.ctx = { tokens: (j.prompt_eval_count || 0) + (j.eval_count || 0), at: c.messages.length };
+    if (j.done_reason === 'length') msg.stats += ' · stopped at the longest-reply limit';
+  };
   try {
     await freeComfyForChat();
     try {
       const ps = await api('/ollama/api/ps');
-      msg.waitHint = (ps.models || []).some(x => x.name === model || x.model === model) ? 'Writing…' : 'Waking up the model. The first reply takes a moment…';
+      msg.waitHint = (ps.models || []).some(x => x.name === model || x.model === model) ? 'Writing…' : 'Loading the model. The first reply takes longer…';
     } catch { msg.waitHint = 'Writing…'; }
     paint();
-    const call = () => fetch('/ollama/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: abort.signal });
-    let r = await call();
-    if (!r.ok) {
-      let err = errText(await r.json().catch(() => ({}))) || `HTTP ${r.status}`;
-      if (/think/i.test(err)) { delete body.think; r = await call(); err = r.ok ? null : errText(await r.json().catch(() => ({}))) || `HTTP ${r.status}`; }
-      if (err) throw new Error(err);
-    }
-    const reader = r.body.getReader(), dec = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let nl;
-      while ((nl = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
-        if (!line) continue;
-        const j = JSON.parse(line);
-        if (j.error) throw new Error(j.error);
-        if (j.message?.content) msg.content += j.message.content;
-        if (j.lumi_replace != null) msg.content = j.lumi_replace;   // held by a content check
-        if (j.done) {
-          const tps = j.eval_count && j.eval_duration ? (j.eval_count / (j.eval_duration / 1e9)).toFixed(1) : null;
-          msg.stats = j.lumi_blocked ? 'Held by a content check' : [`${j.eval_count || 0} tokens`, tps && `${tps} tok/s`].filter(Boolean).join(' · ');
-          if (j.prompt_eval_count && ctx.rawEst) c.ratio = Math.min(2.5, Math.max(0.5, j.prompt_eval_count / ctx.rawEst));
-          c.ctx = { tokens: (j.prompt_eval_count || 0) + (j.eval_count || 0), at: c.messages.length };
-          if (j.done_reason === 'length') msg.stats += ' · stopped at the longest-reply limit';
-        }
-        paint();
+    await saveChat(c, true, regen);   // the server must have this chat before it can finish the reply in it
+    const call = () => fetch('/ollama/api/chat', { method: 'POST', headers: replyHeaders({ id: msg.id, kind: 'rp', chat: c.id, title: c.title, view: 'roleplay' }), body: JSON.stringify(body), signal: abort.signal });
+    asked = true;
+    for (let tries = 1; ; tries++) {
+      let r = await call();
+      if (!r.ok) {
+        let err = errText(await r.json().catch(() => ({}))) || `HTTP ${r.status}`;
+        if (/think/i.test(err)) { delete body.think; r = await call(); err = r.ok ? null : errText(await r.json().catch(() => ({}))) || `HTTP ${r.status}`; }
+        if (err) throw new Error(err);
       }
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const j = JSON.parse(line);
+          if (j.error) throw new Error(j.error);
+          if (j.message?.content) msg.content += j.message.content;
+          if (j.lumi_replace != null) msg.content = j.lumi_replace;   // held by a content check
+          if (j.done) {
+            finish(j); complete = true;
+          }
+          paint();
+        }
+      }
+      if (!complete) throw new TypeError('The connection closed before the reply was done.');
+      if (textOf(msg).trim() || tries === 3) break;
+      msg.content = ''; delete msg.stats; complete = false;   // the model ended without writing anything: ask again
+      await saveChat(c, true, true);   // the server filed the empty reply as finished, so tell it another is coming
+      if (abort.signal.aborted) throw new DOMException('stopped', 'AbortError');
     }
   } catch (e) {
-    if (e.name === 'AbortError') msg.stats = 'stopped';
-    else msg.error = e.message;
+    try {
+      if (e.name === 'AbortError') throw e;
+      const late = asked && e instanceof TypeError ? await pickUpReply(msg.id, abort.signal, r => { msg.content = r.content; paint(); }) : null;
+      if (!late) throw e;
+      if (late.state === 'error') throw new Error(late.error);
+      if (late.state === 'done') finish(late.end); else msg.stats = 'stopped';
+    } catch (e2) {
+      if (e2.name === 'AbortError') { msg.stats = 'stopped'; stopReply(msg.id); }
+      else msg.error = e2.message;
+    }
   } finally {
+    if (!msg.error && msg.stats !== 'stopped' && !textOf(msg).trim()) { msg.error = 'The model sent an empty reply.'; delete msg.stats; }
     finished = true; abort = null; streamingId = null;
     delete msg.streaming; delete msg.waitHint;
     msg.content = msg.content.replace(/^\s+/, '');
@@ -806,7 +869,7 @@ Use only what the story says; don't guess anyone's gender or pronouns when the s
       { role: 'user', content: `EXISTING NOTES:\n${existing}\n\nCURRENT SCENE:\n${c.memory.scene || '(not set)'}\n\nNEW PART OF THE STORY:\n\n${story}` },
     ], { temperature: 0.2, maxTokens: 1200, format: NOTE_SCHEMA, signal: ctrl.signal });
     let j;
-    try { j = JSON.parse(splitThink(out).rest); } catch { throw new Error('The model wrote notes Lumi could not read. Try again, or pick another model.'); }
+    try { j = JSON.parse(splitThink(out).rest); } catch { throw new Error('The model wrote notes Lumi could not read. Try again, or choose another model.'); }
     const norm = s => String(s || '').toLowerCase().replace(/\W+/g, ' ').trim();
     const have = new Set(c.memory.notes.map(n => norm(n.text)));
     let added = 0, changed = 0;
@@ -866,7 +929,7 @@ function renderMem() {
       <p class="rp-mem-status" role="status"><span class="lamp ${busy ? 'working ai' : pend ? '' : 'done'}" aria-hidden="true"></span>${busy ? 'Writing memory notes…' : pend ? `${pend} message${pend === 1 ? '' : 's'} not in the notes yet` : 'The notes are up to date'}</p>
       <div class="row gap"><button type="button" class="btn tiny" id="rpRemember" data-asset="A033"${busy || !pend ? ' disabled' : ''}>Update notes now</button></div>
       <label class="checkline"><input type="checkbox" id="rpAuto"${c.memory.auto ? ' checked' : ''}> Keep notes automatically</label>
-      <p class="field-hint flush">The model reads ${ctx.inWindow} of ${ctx.total} messages word for word, ${ctx.notesUsed} of ${ctx.notesTotal} notes and ${pins.length} pinned moment${pins.length === 1 ? '' : 's'}. Nothing is ever summarized away.</p>
+      <p class="field-hint flush">The model reads ${ctx.inWindow} of ${ctx.total} messages word for word, ${ctx.notesUsed} of ${ctx.notesTotal} notes and ${pins.length} pinned moment${pins.length === 1 ? '' : 's'}.</p>
       <div class="phone-only"><button type="button" class="btn tiny" id="rpPeek2">Show what the model reads</button></div>
     </section>
     <section class="rp-mem-sec">
@@ -880,7 +943,7 @@ function renderMem() {
       <h3>Pinned moments <span class="muted small">${pins.length}</span></h3>
       ${pins.length ? pins.map(m => `<div class="rp-pin"><button type="button" class="rp-pin-text" data-jump="${esc(m.id)}" title="Show it in the chat"><b>${esc(m.role === 'user' ? youLabel() : name)}:</b> ${esc(textOf(m).slice(0, 160))}${textOf(m).length > 160 ? '…' : ''}</button>
         <button type="button" class="x" data-unpin="${esc(m.id)}" aria-label="Unpin" title="Unpin" data-asset="A052">Unpin</button></div>`).join('')
-        : '<p class="muted small">Pin a message (Pin, under it) and the model sees it word for word in every reply, however long the story gets.</p>'}
+        : '<p class="muted small">Pin a message (Pin, under it) and the model sees it word for word in every reply, regardless of the story\u2019s length.</p>'}
     </section>
     <section class="rp-mem-sec">
       <div class="rp-mem-h"><h3>Notes <span class="muted small">${c.memory.notes.length}</span></h3><button type="button" class="btn tiny" id="rpNoteAdd" data-asset="A011">Add a note</button></div>
@@ -888,7 +951,7 @@ function renderMem() {
           <textarea class="input small" id="rpn-${esc(n.id)}" rows="2" aria-label="Note" data-nt="${esc(n.id)}">${esc(n.text)}</textarea>
           <div class="rp-note-acts">${kindSel(n)}<label class="checkline" title="Send this note with every reply, even when it doesn't seem related"><input type="checkbox" data-nkeep="${esc(n.id)}"${n.keep ? ' checked' : ''}> Always</label>
           <button type="button" class="x" data-ndel="${esc(n.id)}" aria-label="Delete note" title="Delete note" data-asset="A018">Delete</button></div></div>`).join('')}`).join('')
-        : `<p class="muted small">No notes yet. As the story goes on, Lumi writes down what ${esc(name)} should remember: names, promises, how things stand between you. You can add your own.</p>`}
+        : `<p class="muted small">No notes yet. Facts to remember are added here as the story continues. You can also add your own.</p>`}
     </section>`;
   if (focusId) document.getElementById(focusId)?.focus();
 }
@@ -1061,9 +1124,9 @@ function createPanelHtml(p, where, draft = null) {
       : `<div class="rp-create-head"><h3>Picture of this scene</h3><button type="button" class="btn ghost tiny" data-cr="close" data-asset="A013">Close</button></div>`}
     <div class="svc-note" data-cr-note role="status" hidden></div>
     <div class="rp-label-row"><label for="${id('prompt')}">What happens in the picture</label>
-      <button type="button" class="btn tiny" data-cr="write" data-asset="A033" title="${where === 'chat' ? 'Your roleplay model writes the prompt again from the latest messages' : 'Your chat model turns a short idea into a full picture prompt'}">${where === 'chat' ? 'Write it again from the scene' : 'Write with AI'}</button></div>
+      <button type="button" class="btn tiny" data-cr="write" data-asset="A033" title="${where === 'chat' ? 'Your roleplay model writes the prompt again from the latest messages' : 'Your chat model turns a short idea into a full picture prompt'}">${where === 'chat' ? 'Rewrite from the scene' : 'Write with AI'}</button></div>
     <textarea id="${id('prompt')}" class="input" rows="3" data-cf="prompt" placeholder="e.g. reading by a fire, wrapped in a blanket, late at night">${esc(prompt)}</textarea>
-    <p class="field-hint flush">${esc(name)}'s face and look stay the same, so describe the moment: pose, place, clothes, light and mood. For a chat background, pick Wide.</p>
+    <p class="field-hint flush">${esc(name)}'s face and look stay the same, so describe the moment: pose, place, clothes, light and mood. For a chat background, choose Wide.</p>
     <div class="grid2">
       <fieldset class="rp-choice"><legend>Shape</legend><div class="rp-opts">${Object.keys(SHAPES).map(k => `<label><input type="radio" name="${id('shape')}" data-cf="shape" value="${k}"${k === s.shape ? ' checked' : ''}> ${SHAPE_NAMES[k]}</label>`).join('')}</div></fieldset>
       <div><label for="${id('count')}">How many</label><select id="${id('count')}" class="input" data-cf="count">${[1, 2, 3, 4].map(n => `<option${n === s.count ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
@@ -1088,10 +1151,10 @@ function createPanelHtml(p, where, draft = null) {
 function createBlock(p, where, model = '') {
   if (svcState.comfy !== 'online') return '';   // the service note above says it
   if (!refUrl(p)) return where === 'chat' ? `${nameOf(p)} needs a portrait first. Open ${nameOf(p)}'s page to make or upload one, or press "Use as portrait" on a picture.`
-    : 'Pick a portrait first: make one under New portrait, upload one, or press "Use as portrait" on a picture above.';
-  if (!createModels().some(m => m.ok)) return picModels().length ? 'Pictures like this need Qwen Image 2.1 in ComfyUI. Install it, then this works.' : '';
+    : 'Choose a portrait first: make one under New portrait, upload one, or press "Use as portrait" on a picture above.';
+  if (!createModels().some(m => m.ok)) return picModels().length ? 'Pictures like this need Qwen Image 2.1 in ComfyUI. Install it, then try again.' : '';
   const m = createModel(model);
-  if (!m.ok) return `${m.label} can't use ${nameOf(p)}'s portrait as a reference, so its pictures wouldn't look like ${nameOf(p)}. Pick a model under "Can use the portrait".`;
+  if (!m.ok) return `${m.label} can't use ${nameOf(p)}'s portrait as a reference, so its pictures wouldn't look like ${nameOf(p)}. Choose a model under "Can use the portrait".`;
   return '';
 }
 function updateCreate(box) {
@@ -1107,24 +1170,26 @@ function updateCreate(box) {
   make.disabled = !stop && (svcState.comfy !== 'online' || picBusy || !!why);
 }
 /** Draws the pictures with the portrait as a hidden reference and keeps them with the character. Returns the new file names. */
-async function createPictures(p, s, onStatus, chatId) {
-  onStatus('Getting ready…');
+async function createPictures(p, s, onStatus, chatId, messageId) {
+  onStatus('Preparing…');
   const ref = await refFromAppImage(refUrl(p));
   const [width, height] = SHAPES[s.shape];
   const said = s.prompt.trim().replace(/[.\s]*$/, '.');
   const m = createModel(s.model);
-  if (!m.ok) throw new Error(`${m.label} can't use the portrait as a reference. Pick a model under "Can use the portrait".`);
+  if (!m.ok) throw new Error(`${m.label} can't use the portrait as a reference. Choose a model under "Can use the portrait".`);
   const req = { ...readImageForm(), ...(m.v.startsWith('unet:') ? { unet: m.v.slice(5) } : {}), mode: 'create', wf: QWEN, refs: [ref], width, height, batch: s.count, loras: s.loras, seed: s.seed, noSave: true,
     overrideSize: true, steps: s.steps, cfg: 1, sampler: 'euler', scheduler: 'simple', negative: '', prompt: `${LIKENESS} ${said}` };
+  const meta = seed => ({ prompt: said, seed, model: 'Qwen Image 2.1', kind: 'picture', chat: chatId || undefined,
+    loras: s.loras.map(l => `${l.name.split(/[\\/]/).pop()} ${l.strength}`).join(', ') || undefined });
+  req.watch = { view: 'roleplay', label: `${nameOf(p)}: ${said.slice(0, 60)}`, persona: { id: p.id, meta: meta(), chat: chatId, message: messageId } };
   const res = await generateImages(req, onStatus);
-  onStatus('Keeping it with the character…');
+  onStatus('Saving to the character…');
   const files = [];
   let r;
   for (const im of res.images) {
     const q = new URLSearchParams(im.url.split('?')[1]);
-    r = await post('image_from_comfy', { persona: p.id, filename: q.get('filename'), subfolder: q.get('subfolder') || '', type: q.get('type') || 'temp',
-      meta: { prompt: said, seed: res.seed, model: 'Qwen Image 2.1', kind: 'picture', chat: chatId || undefined,
-        loras: s.loras.map(l => `${l.name.split(/[\\/]/).pop()} ${l.strength}`).join(', ') || undefined } });
+    r = await apiPatient('/api/rp/do', { json: { action: 'image_from_comfy', prompt_id: res.promptId, persona: p.id, filename: q.get('filename'), subfolder: q.get('subfolder') || '',
+      type: q.get('type') || 'temp', meta: meta(res.seed) } });
     files.push(r.image.file);
   }
   if (r) applyImages(p, r);
@@ -1144,7 +1209,7 @@ async function makeOnPage(box, p) {
     const st = status(); if (st) st.textContent = `Made ${r.files.length} picture${r.files.length > 1 ? 's' : ''} in ${r.secs}s`;
   } catch (err) {
     const st = status(); if (st) st.textContent = '';
-    if (err.message !== 'Cancelled') toastError("Couldn't make the pictures", /under Look/.test(err.message) ? new Error(err.message + ' (on the Images tab)') : err);
+    if (err.message !== 'Cancelled') toastError("Couldn't make the pictures", /under Model/.test(err.message) ? new Error(err.message + ' (on the Images tab)') : err);
   } finally { picBusy = pageDraw = false; updatePicOffline(); }
 }
 async function writeIdea(box, p, btn) {
@@ -1159,7 +1224,7 @@ async function writeIdea(box, p, btn) {
       { role: 'user', content: ta.value.trim() },
     ], { maxTokens: 300, temperature: 0.7 });
     out = splitThink(out).rest.replace(/^["'`]+|["'`]+$/g, '').replace(/^(prompt|here.*?):\s*/i, '').trim();
-    if (out) { const old = ta.value; ta.value = out; storeCreate(p, readCreate(box, p), box.dataset.where); toast('Wrote a fuller prompt.', { action: { label: 'Undo', fn: () => { ta.value = old; } } }); }
+    if (out) { const old = ta.value; ta.value = out; storeCreate(p, readCreate(box, p), box.dataset.where); toast('Prompt expanded.', { action: { label: 'Undo', fn: () => { ta.value = old; } } }); }
   } catch (err) { toastError("Couldn't write the prompt", err); }
   finally { btn.disabled = false; setLabel(btn, label); }
 }
@@ -1258,8 +1323,8 @@ function renderPics(host, p) {
   const imgs = p.images || [];
   host.dataset.pid = p.id;
   const maker = `<div class="rp-label-row"><label for="rpPicPrompt">Portrait prompt</label>
-      <span class="row gap"><button type="button" class="btn tiny" data-pic="rebuild" title="Write the prompt again from the Look fields">Rebuild from the look</button>
-      <button type="button" class="btn tiny" data-pic="enhance" data-asset="A033" title="Your chat model turns the look into a short picture prompt">Write with AI</button></span></div>
+      <span class="row gap"><button type="button" class="btn tiny" data-pic="rebuild" title="Write the prompt again from the Appearance fields">Rebuild from appearance</button>
+      <button type="button" class="btn tiny" data-pic="enhance" data-asset="A033" title="Your chat model turns the appearance into a short picture prompt">Write with AI</button></span></div>
     <textarea id="rpPicPrompt" class="input" rows="4">${esc(s.prompt)}</textarea>
     <div class="grid2">
       <div><label for="rpPicModel">Picture model</label><select id="rpPicModel" class="input">${list.length ? list.map(([v, t]) => `<option value="${esc(v)}"${v === s.wf ? ' selected' : ''}>${esc(t)}</option>`).join('') : `<option value="">${svcState.comfy === 'online' ? '(loading the models from ComfyUI…)' : '(start ComfyUI to see these)'}</option>`}</select></div>
@@ -1281,8 +1346,8 @@ function renderPics(host, p) {
         <button type="button" class="rp-pic-del" data-pdel="${esc(im.file)}" aria-label="Delete this picture" title="Delete this picture" data-asset="A018">Delete</button></div>`).join('')}</div>`
       : `<div class="rp-pic-none"><p>No pictures of ${esc(name)} yet.</p></div>`}
     <div id="rpPicOffline" class="svc-note" role="status" hidden></div>
-    <p id="rpPicNoComfy" class="muted small" hidden>Pictures are drawn by ComfyUI on this PC. Without it you can still upload a picture, or skip this and add one later: the character works the same.</p>
-    ${page ? createPanelHtml(p, 'page') + `<details class="rp-fold rp-form-fold rp-newportrait"${refUrl(p) ? '' : ' open'}><summary>New portrait <span class="muted">(from the look, any picture model)</span></summary>${maker}</details>` : maker}
+    <p id="rpPicNoComfy" class="muted small" hidden>Pictures are drawn by ComfyUI on this PC. Without it, you can upload a picture now or add one later.</p>
+    ${page ? createPanelHtml(p, 'page') + `<details class="rp-fold rp-form-fold rp-newportrait"${refUrl(p) ? '' : ' open'}><summary>New portrait <span class="muted">(from the appearance, with any picture model)</span></summary>${maker}</details>` : maker}
   </div>`;
   updatePicOffline();
 }
@@ -1381,7 +1446,7 @@ async function makePicture(p) {
   const status = $('#rpPicStatus');
   const st0 = readPicForm(p);
   const prompt = $('#rpPicPrompt').value.trim();
-  if (!prompt) { toast('Write a portrait prompt first, or press Rebuild from the look.'); return; }
+  if (!prompt) { toast('Write a portrait prompt first, or press Rebuild from appearance.'); return; }
   picBusy = true; updatePicOffline();
   const base = readImageForm();
   const [w, h] = st0.frame === 'full' ? [768, 1344] : [832, 1216];
@@ -1391,7 +1456,7 @@ async function makePicture(p) {
     if (req.wf === QWEN || req.wf === BUILTIN) { const d = { [QWEN]: [25, 1, 'euler', 'simple'], [BUILTIN]: [30, 6, 'dpmpp_2m', 'karras'] }[req.wf]; [req.steps, req.cfg, req.sampler, req.scheduler] = d; }
     if (req.wf === BUILTIN) req.ckpt = sdxlCkpt();
     const res = await generateImages(req, t => { status.textContent = t; });
-    status.textContent = 'Keeping it with the character…';
+    status.textContent = 'Saving to the character…';
     const q = new URLSearchParams(res.images[0].url.split('?')[1]);
     const r = await post('image_from_comfy', { persona: p.id, filename: q.get('filename'), subfolder: q.get('subfolder') || '', type: q.get('type') || 'temp',
       meta: { prompt: req.prompt, seed: res.seed, loras: st0.loras.map(l => `${l.name.split(/[\\/]/).pop()} ${l.strength}`).join(', ') || undefined, model: $('#rpPicModel').selectedOptions[0]?.textContent, kind: p.portrait ? 'reference' : 'portrait' } });
@@ -1399,7 +1464,7 @@ async function makePicture(p) {
     const st = $('#rpPicStatus'); if (st) st.textContent = `Done in ${res.secs}s`;
   } catch (err) {
     const st = $('#rpPicStatus'); if (st) st.textContent = '';
-    if (err.message !== 'Cancelled') toastError("Couldn't make the portrait", /under Look/.test(err.message) ? new Error(err.message + ' (on the Images tab)') : err);
+    if (err.message !== 'Cancelled') toastError("Couldn't make the portrait", /under Model/.test(err.message) ? new Error(err.message + ' (on the Images tab)') : err);
   } finally { picBusy = false; updatePicOffline(); }
 }
 
@@ -1429,7 +1494,7 @@ async function draftScene(c, box) {
   const model = $('#rpModel').value || c.model || settings.enhanceModel;
   if (!model) { status.textContent = ''; return toastError(null, 'No chat model is available to write the prompt. Is Ollama running? You can also write it yourself.'); }
   const msgs = c.messages.filter(sendable);
-  if (!msgs.length && !c.scenario) { ta.focus(); status.textContent = 'Nothing has happened yet: describe the picture yourself.'; return; }
+  if (!msgs.length && !c.scenario) { ta.focus(); status.textContent = 'The story hasn\'t started. Describe the picture yourself.'; return; }
   const L = p.look || {};
   const looks = [L.gender && `Gender: ${L.gender}`, L.age && `Age: ${L.age}`, L.outfit && `Usual outfit: ${L.outfit}`].filter(Boolean).join('\n') || '(not given)';
   const recent = msgs.slice(-6).map(m => `${m.role === 'user' ? user : name}: ${textOf(m).slice(-900)}`).join('\n\n');
@@ -1445,7 +1510,7 @@ async function draftScene(c, box) {
     if (!box.isConnected) return;
     ta.value = String(j.prompt || '').replace(new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), 'the person').trim();
     const r = box.querySelector(`[data-cf="shape"][value="${SHAPES[j.shape] ? j.shape : 'tall'}"]`); if (r) r.checked = true;
-    status.textContent = ta.value ? 'Change anything you like, then press Make the picture.' : '';
+    status.textContent = ta.value ? 'Edit the prompt if needed, then press Make the picture.' : '';
   } catch (err) { if (box.isConnected) status.textContent = ''; toastError("Couldn't write the prompt. You can write it yourself", err); }
   finally { if (box.isConnected) { ta.disabled = btn.disabled = false; ta.placeholder = ph; ta.focus(); } }
 }
@@ -1455,15 +1520,16 @@ async function makeInChat(box, p) {
   const s = readCreate(box, p);
   if (!s.prompt.trim()) { toast('Describe what happens in the picture first.'); box.querySelector('[data-cf="prompt"]').focus(); return; }
   storeCreate(p, s, 'chat');
-  const m = { id: uid(), role: 'picture', ts: Date.now(), prompt: s.prompt.trim(), shape: s.shape, count: s.count, files: [], drawing: true, status: 'Getting ready…' };
+  const m = { id: uid(), role: 'picture', ts: Date.now(), prompt: s.prompt.trim(), shape: s.shape, count: s.count, files: [], drawing: true, status: 'Preparing…' };
   c.messages.push(m);
   closeScene();
   sceneDraw = { chatId: c.id, msgId: m.id };
   picBusy = true; updatePicOffline();
   stick = true; renderChat(true);
+  await saveChat(c, true);
   const paint = () => { const n = curChat() === c && msgsEl.querySelector(`[data-mid="${CSS.escape(m.id)}"] .rp-pic-status`); if (n) n.textContent = m.status; };
   try {
-    const r = await createPictures(p, s, t => { m.status = t; paint(); }, c.id);
+    const r = await createPictures(p, s, t => { m.status = t; paint(); }, c.id, m.id);
     m.files = r.files;
   } catch (err) {
     if (err.message === 'Cancelled') c.messages.splice(c.messages.indexOf(m), 1);
@@ -1493,7 +1559,7 @@ async function setChatBg(p, file) {
   if (file) {
     let ratio = 0;
     try { const im = new Image(); im.src = imgUrl(p.id, file, 384); await im.decode(); ratio = im.naturalWidth / im.naturalHeight; } catch {}
-    if (ratio && ratio < BG_MIN_RATIO) return toast(`This picture is ${ratio > 0.9 ? 'square' : 'tall'}, so a chat background would cut most of it away. Use a Wide picture: in Create a picture, pick Shape: Wide.`, { kind: 'warn' });
+    if (ratio && ratio < BG_MIN_RATIO) return toast(`This picture is ${ratio > 0.9 ? 'square' : 'tall'}, so a chat background would cut most of it away. Use a Wide picture: in Create a picture, choose Shape: Wide.`, { kind: 'warn' });
   }
   if (p.id === LUMI_ID) LS.set('rpLumiBg', file || '');
   else {
@@ -1589,7 +1655,7 @@ async function openWizard(p) {
   const isNew = !p;
   let draft = isNew ? LS.get('rpDraft', null) : null;
   if (draft && !(draft.look?.name || draft.who?.backstory)) draft = null;
-  if (draft && !await askConfirm('You started a character earlier and didn\'t finish it.', { title: 'Continue where you left off?', ok: 'Continue', cancel: 'Start fresh' })) { draft = null; LS.set('rpDraft', null); }
+  if (draft && !await askConfirm('You have an unfinished character.', { title: 'Continue your draft?', ok: 'Continue', cancel: 'Start over' })) { draft = null; LS.set('rpDraft', null); }
   const base = isNew ? Object.assign(blankPersona(), draft || {}, draft ? { id: draft.id || uid(), images: [], portrait: null } : {}) : structuredClone(p);
   upgradeFields(base);
   wiz = { persona: base, isNew, step: 1 };
@@ -1628,7 +1694,7 @@ $('#rpName').addEventListener('input', e => clearErr(e.target));
 $('#rpAge').addEventListener('input', e => clearErr(e.target));
 function validStep1() {
   const name = $('#rpName').value.trim();
-  if (!name) { if (wiz.step !== 1) goStep(1); fieldError($('#rpName'), 'Give your character a name. Everything else can wait.'); return false; }
+  if (!name) { if (wiz.step !== 1) goStep(1); fieldError($('#rpName'), 'Enter a name for your character. The other fields are optional.'); return false; }
   return true;
 }
 async function saveWizard() {
@@ -1700,6 +1766,39 @@ $('#rpForm').addEventListener('click', async e => {
   } catch (err) { toastError("Couldn't write the draft", err); }
   finally { b.disabled = false; setLabel(b, label); }
 });
+
+// ==== Changes from another device (live.js asks the server)
+window.rpRemote = async (chats, people) => {
+  if (!rp.loaded) return;   // everything is read when the tab opens
+  let s; try { s = await api('/api/rp/state'); } catch { return; }
+  rp.headers = s.chats || [];
+  if (people.length && rp.view.mode !== 'edit') rp.stored = new Map((s.personas || []).map(p => [p.id, p]));
+  for (const id of chats) {
+    const c = rp.chats.get(id);
+    if (!c || saveTimers.has(id) || streamingId === id || sceneDraw?.chatId === id) continue;   // being changed here: saving puts both together
+    if (!rp.headers.some(h => h.id === id)) { rp.chats.delete(id); continue; }
+    try {
+      const fresh = await api('/api/rp/chat/' + encodeURIComponent(id));
+      if (saveTimers.has(id) || streamingId === id) continue;
+      takeOver(c, fresh); normalizeChat(c);
+    } catch { rp.chats.delete(id); }
+  }
+  renderSide();
+  if (rp.view.mode === 'chat' && !rp.headers.some(h => h.id === rp.view.id)) { openChar(LUMI_ID); return; }
+  if (rp.view.mode === 'chat' && (chats.includes(rp.view.id) || people.length) && curChat() && streamingId !== rp.view.id) { renderChat(); renderMem(); }
+  else if (rp.view.mode === 'char' && people.includes(rp.view.id) && !picBusy && !$('#rpCharPage').contains(document.activeElement)) renderCharPage();
+};
+setInterval(async () => {   // a reply another device asked for, or one that was running when this page was reloaded
+  const c = curChat(), m = c?.messages.at(-1);
+  if (!abort) { $('#rpSend').hidden = !!m?.streaming; $('#rpStop').hidden = !m?.streaming; }
+  if (!m?.streaming || streamingId === c.id || document.hidden) return;
+  let r; try { r = await api('/api/reply/' + m.id); } catch { return; }
+  const box = msgsEl.querySelector(`[data-mid="${CSS.escape(m.id)}"] .content`);
+  if (!m.streaming) return;
+  m.content = r.content;   // so a redraw in between shows it too
+  if (box) box.innerHTML = contentHtml(m, true);
+  if (stick) msgsEl.scrollTop = msgsEl.scrollHeight;
+}, 1000);
 
 // ==== Init
 renderSide();

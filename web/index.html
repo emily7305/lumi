@@ -7,7 +7,9 @@
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="assets/favicon-16.png" sizes="16x16" type="image/png">
-<link rel="apple-touch-icon" href="assets/favicon-180.png">
+<link rel="apple-touch-icon" href="assets/phone-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#241C2C">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -16,6 +18,7 @@
   <!-- ============ SIDEBAR ============ -->
   <aside id="sidebar" aria-label="Lumi sidebar">
     <div class="brand"><span class="brand-mark" data-asset="A001" aria-hidden="true"></span> Lumi</div>
+    <button type="button" id="pcBtn" class="btn ghost pc-btn" aria-haspopup="dialog" aria-expanded="false" hidden><span class="lamp done" aria-hidden="true"></span><span class="pc-name">Your PC</span></button>
     <button type="button" id="sideMore" class="btn tiny side-more" aria-expanded="false" aria-controls="sidePanel" data-asset="A014">Menu</button>
     <nav class="tabs" aria-label="Sections">
       <button data-view="chat" class="tab active" data-asset="A006">Chat</button>
@@ -58,7 +61,7 @@
     <h1 class="sr-only">Chat</h1>
     <header class="topbar">
       <select id="chatModel" class="input" title="Chat model" aria-label="Chat model"></select>
-      <button type="button" class="btn ghost list-refresh" data-svc="ollama" data-asset="A020" title="Check again for chat models" aria-label="Check again for chat models">Check again</button>
+      <button type="button" id="chatModelCheck" class="btn ghost list-refresh" data-svc="ollama" data-asset="A020" title="Check again for chat models" aria-label="Check again for chat models">Check again</button>
       <select id="chatPreset" class="input" title="How Lumi behaves in this chat (edit each mode in Settings)" aria-label="Chat mode">
         <option value="general">General chat</option>
         <option value="coding">Coding</option>
@@ -81,12 +84,13 @@
           <label for="chatPreset">Chat mode</label><span class="slot" data-slot="chatPreset"></span>
           <label for="thinkMode">Thinking</label><span class="slot" data-slot="thinkMode"></span>
           <p class="panel-label">Chat memory used</p><span class="slot" data-slot="ctxMeter"></span>
+          <p class="panel-label">Chat models</p><span class="slot" data-slot="chatModelCheck"></span>
         </div>
       </div>
       <div class="menu-wrap">
         <button type="button" class="btn ghost menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="More chat actions" title="More" data-asset="A014">More</button>
         <div class="menu" role="menu" hidden>
-          <button id="compactBtn" role="menuitem" title="Older messages become a short summary, so the model has room to remember more">Summarize older messages</button>
+          <button id="compactBtn" role="menuitem" title="Older messages become a short summary, so the model has more free memory">Summarize older messages</button>
           <button id="taskNoteBtn" role="menuitem" title="The goal and your rules, sent with every message and kept when older messages are summarized">Task note</button>
           <button id="exportChat" role="menuitem" title="Download this chat as a Markdown file">Export as Markdown</button>
         </div>
@@ -158,14 +162,14 @@
               <button id="rpSend" class="btn primary">Send</button>
               <button id="rpStop" class="btn danger" hidden>Stop</button>
             </div>
-            <div class="composer-hint" id="rpHint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <code>*text*</code> for actions · Pin a message so it is never forgotten</div>
+            <div class="composer-hint" id="rpHint"><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <code>*text*</code> for actions · Pin a message to keep it in memory</div>
           </div>
         </div>
 
         <!-- making or editing a character -->
         <div id="rpWizard" class="rp-wizard" hidden>
           <div class="stepper" id="rpSteps">
-            <button data-s="1"><b>1</b> Look</button>
+            <button data-s="1"><b>1</b> Appearance</button>
             <button data-s="2"><b>2</b> Personality</button>
             <button data-s="3"><b>3</b> Story setup</button>
             <button data-s="4"><b>4</b> Portrait</button>
@@ -173,8 +177,8 @@
           <form id="rpForm" autocomplete="off" novalidate>
             <!-- A. Appearance -->
             <div class="rp-step" data-step="1">
-              <h3 id="rpStep1Title">How do they look?</h3>
-              <p class="rp-lead">Everything here shapes both the story and the portrait. Only the name is needed; fill in what you already know.</p>
+              <h3 id="rpStep1Title">Appearance</h3>
+              <p class="rp-lead">Used in both the story and the portrait. Only the name is required.</p>
               <div class="grid3">
                 <div><label for="rpName">Name</label><input id="rpName" class="input" data-f="look.name" maxlength="60" required placeholder="e.g. Mira Vance"></div>
                 <div><label for="rpAge">Age</label><input id="rpAge" class="input" data-f="look.age" maxlength="40" placeholder="e.g. 27, or ancient"></div>
@@ -183,36 +187,36 @@
                 <div><label for="rpEyes">Eyes</label><input id="rpEyes" class="input" data-f="look.eyes" maxlength="80" placeholder="e.g. grey, sharp, tired"></div>
                 <div><label for="rpOutfit">Usual outfit</label><input id="rpOutfit" class="input" data-f="look.outfit" maxlength="160" placeholder="e.g. long dark coat over a knit sweater"></div>
               </div>
-              <label for="rpLookText">Anything else about their look <span class="muted">(optional)</span></label>
-              <textarea id="rpLookText" class="input" rows="3" data-f="look.description" placeholder="Build, height, skin, ancestry, scars or jewellery, how they move: whatever people notice first."></textarea>
+              <label for="rpLookText">Other details <span class="muted">(optional)</span></label>
+              <textarea id="rpLookText" class="input" rows="3" data-f="look.description" placeholder="Build, height, skin, scars, jewellery or the way they move."></textarea>
             </div>
 
             <!-- B. Identity & personality -->
             <div class="rp-step" data-step="2" hidden>
-              <h3>Who are they?</h3>
-              <p class="rp-lead">The character acts only on what you write here, so the more of their voice you give, the more they sound like themselves.</p>
+              <h3>Personality</h3>
+              <p class="rp-lead">The character follows what you write here. More detail gives more consistent replies.</p>
               <label for="rpTagline">In one sentence</label>
               <input id="rpTagline" class="input" data-f="who.tagline" maxlength="160" placeholder="e.g. A retired thief who runs a bookshop and can't stop testing the locks.">
               <label for="rpRelation">Relationship to you</label>
-              <input id="rpRelation" class="input" data-f="who.relationship" maxlength="160" list="rpRelationList" placeholder="Pick or type, e.g. old friend">
+              <input id="rpRelation" class="input" data-f="who.relationship" maxlength="160" list="rpRelationList" placeholder="Choose or type, e.g. old friend">
               <datalist id="rpRelationList"><option value="Stranger"><option value="New acquaintance"><option value="Friend"><option value="Best friend"><option value="Rival"><option value="Partner in crime"><option value="Mentor"><option value="Student"><option value="Coworker"><option value="Roommate"><option value="Lover"><option value="Ex"><option value="Sworn enemy"><option value="Family"></datalist>
-              <div class="rp-label-row"><label for="rpBackstory">Background and backstory</label><button type="button" class="btn tiny" data-draft="who.backstory" data-asset="A033" title="Your chat model writes a first draft from what you filled in so far">Draft it for me</button></div>
+              <div class="rp-label-row"><label for="rpBackstory">Background and backstory</label><button type="button" class="btn tiny" data-draft="who.backstory" data-asset="A033" title="Your chat model writes a first draft from what you filled in so far">Write with AI</button></div>
               <textarea id="rpBackstory" class="input" rows="8" data-f="who.backstory" placeholder="Two to six paragraphs work best: where they come from, what shaped them, what they're doing now."></textarea>
               <fieldset class="rp-choice" aria-describedby="rpTraitHint">
-                <legend>Personality</legend>
+                <legend>Traits</legend>
                 <div class="rp-chips" id="rpTraits" data-f="who.traits"></div>
-                <p class="field-hint flush" id="rpTraitHint">Pick as many as fit, then add your own below.</p>
+                <p class="field-hint flush" id="rpTraitHint">Choose any that apply, then add your own below.</p>
               </fieldset>
-              <label for="rpTraitsOwn">Other traits, in your words</label>
+              <label for="rpTraitsOwn">Other traits</label>
               <input id="rpTraitsOwn" class="input" data-f="who.traitsOwn" maxlength="300" placeholder="e.g. hums when nervous, keeps every promise, terrible liar">
-              <div class="rp-label-row"><label for="rpSpeech">How they talk</label><button type="button" class="btn tiny" data-draft="who.speech" data-asset="A033">Draft it for me</button></div>
+              <div class="rp-label-row"><label for="rpSpeech">Speaking style</label><button type="button" class="btn tiny" data-draft="who.speech" data-asset="A033">Write with AI</button></div>
               <textarea id="rpSpeech" class="input" rows="3" data-f="who.speech" placeholder="Formality, slang, accent, favourite words, catchphrases, verbal tics."></textarea>
-              <div class="rp-label-row"><label for="rpExamples">Example dialogue <span class="muted">(2 to 4 short exchanges)</span></label><button type="button" class="btn tiny" data-draft="who.examples" data-asset="A033">Draft it for me</button></div>
+              <div class="rp-label-row"><label for="rpExamples">Example dialogue <span class="muted">(2 to 4 short exchanges)</span></label><button type="button" class="btn tiny" data-draft="who.examples" data-asset="A033">Write with AI</button></div>
               <textarea id="rpExamples" class="input mono" rows="7" data-f="who.examples" placeholder="{{user}}: You're late again.&#10;{{char}}: *shrugs off her coat* Late is a matter of opinion."></textarea>
               <p class="field-hint flush"><code>{{char}}</code> is the character, <code>{{user}}</code> is you. The model learns their voice from these lines.</p>
               <details class="rp-fold rp-form-fold">
                 <summary>More detail <span class="muted">(optional)</span></summary>
-                <label for="rpMotives">What they want</label>
+                <label for="rpMotives">Motivations</label>
                 <textarea id="rpMotives" class="input" rows="2" data-f="who.motivations" placeholder="What drives them, and what they are after next"></textarea>
                 <label for="rpFears">Fears and secrets</label>
                 <textarea id="rpFears" class="input" rows="2" data-f="who.fears" placeholder="What they avoid, and what they hide, even from you"></textarea>
@@ -222,19 +226,19 @@
               <details class="rp-fold rp-form-fold">
                 <summary>Boundaries <span class="muted">(optional)</span></summary>
                 <div class="grid2">
-                  <div><label for="rpSoft">Soft limits <span class="muted">(avoids unless you steer there)</span></label><textarea id="rpSoft" class="input" rows="2" data-f="who.softLimits"></textarea></div>
-                  <div><label for="rpHard">Hard limits <span class="muted">(never, whatever happens)</span></label><textarea id="rpHard" class="input" rows="2" data-f="who.hardLimits"></textarea></div>
+                  <div><label for="rpSoft">Soft limits <span class="muted">(avoided unless you bring it up)</span></label><textarea id="rpSoft" class="input" rows="2" data-f="who.softLimits"></textarea></div>
+                  <div><label for="rpHard">Hard limits <span class="muted">(never)</span></label><textarea id="rpHard" class="input" rows="2" data-f="who.hardLimits"></textarea></div>
                 </div>
               </details>
             </div>
 
             <!-- C. Roleplay setup -->
             <div class="rp-step" data-step="3" hidden>
-              <h3>How does the story start?</h3>
-              <p class="rp-lead">Every new chat with this character opens with the greeting, in the scene you set here.</p>
-              <div class="rp-label-row"><label for="rpScenario">Starting situation <span class="muted">(optional)</span></label><button type="button" class="btn tiny" data-draft="setup.scenario" data-asset="A033">Draft it for me</button></div>
+              <h3>Story setup</h3>
+              <p class="rp-lead">Every new chat starts with this situation and greeting.</p>
+              <div class="rp-label-row"><label for="rpScenario">Starting situation <span class="muted">(optional)</span></label><button type="button" class="btn tiny" data-draft="setup.scenario" data-asset="A033">Write with AI</button></div>
               <textarea id="rpScenario" class="input" rows="3" data-f="setup.scenario" placeholder="e.g. A rainy evening. {{user}} steps into the bookshop just before closing."></textarea>
-              <div class="rp-label-row"><label for="rpGreeting">Greeting <span class="muted">(their first message)</span></label><button type="button" class="btn tiny" data-draft="setup.greeting" data-asset="A033">Draft it for me</button></div>
+              <div class="rp-label-row"><label for="rpGreeting">Greeting <span class="muted">(their first message)</span></label><button type="button" class="btn tiny" data-draft="setup.greeting" data-asset="A033">Write with AI</button></div>
               <textarea id="rpGreeting" class="input" rows="5" data-f="setup.greeting" placeholder="*looks up from the ledger* We're closed. Unless you're here to return the book you stole."></textarea>
               <details class="rp-fold rp-form-fold">
               <summary>How replies are written <span class="muted">(optional)</span></summary>
@@ -258,7 +262,7 @@
                     <label><input type="radio" name="setup.length" value="long"> Long: several paragraphs</label>
                   </div></fieldset>
               </div>
-              <label for="rpStyleNotes">Anything else about the writing <span class="muted">(optional)</span></label>
+              <label for="rpStyleNotes">Other writing instructions <span class="muted">(optional)</span></label>
               <input id="rpStyleNotes" class="input" data-f="setup.styleNotes" maxlength="300" placeholder="e.g. actions in italics, present tense, no narration of my character's thoughts">
               </details>
               <label for="rpTags">Tags <span class="muted">(separate with commas)</span></label>
@@ -267,8 +271,8 @@
 
             <!-- D. Portrait -->
             <div class="rp-step" data-step="4" hidden>
-              <h3>Give them a face</h3>
-              <p class="rp-lead">Lumi writes a picture prompt from the look you described and draws it with ComfyUI on this PC. You can change the prompt, try again, or skip this and add a picture later.</p>
+              <h3>Portrait</h3>
+              <p class="rp-lead">Lumi writes a prompt from the appearance you described, and ComfyUI draws it. You can also add a picture later.</p>
               <div id="rpWizPics"></div>
             </div>
           </form>
@@ -294,11 +298,13 @@
   <main id="view-image" class="view">
     <h1 class="sr-only">Images</h1>
     <div class="img-layout">
+      <div class="phone-only img-switch"><span class="slot" data-slot="imgMode"></span></div>
       <section class="img-controls" aria-label="Image settings">
         <div class="ic-scroll">
           <div class="seg" id="imgMode">
             <button data-mode="create" class="active">Create</button>
             <button data-mode="edit">Edit image</button>
+            <button type="button" id="imgGalTab" class="phone-only" aria-pressed="false">Gallery</button>
           </div>
 
           <div class="ic-group ic-prompt">
@@ -308,7 +314,7 @@
               <button type="button" id="presetBtn" class="btn tiny ghost menu-btn" aria-haspopup="dialog" aria-expanded="false" title="Save or load a preset of these settings">Presets</button>
               <div class="menu panel" role="dialog" aria-label="Saved settings" hidden>
                 <label for="presetSel">Preset</label>
-                <select id="presetSel" class="input"><option value="">Pick a preset</option></select>
+                <select id="presetSel" class="input"><option value="">Choose a preset</option></select>
                 <div class="row gap preset-row">
                   <button id="presetSave" class="btn tiny" title="Save the current settings as a new preset, or update one" data-asset="A019">Save current settings</button>
                   <button id="presetRen" class="btn tiny" title="Rename this preset" aria-label="Rename this preset" data-asset="A017" hidden>Rename</button>
@@ -341,8 +347,8 @@
           </div>
 
           <details class="ic-group ic-fine" id="modelFold" open>
-            <summary><h2 class="ic-title">Look</h2> <span id="modelSummary" class="muted"></span></summary>
-          <label for="wfSelect">Recipe <span class="muted">(workflow)</span></label>
+            <summary><h2 class="ic-title">Model</h2> <span id="modelSummary" class="muted"></span></summary>
+          <label for="wfSelect">Workflow</label>
           <select id="wfSelect" class="input"></select>
           <div class="row gap">
             <button id="deleteWf" class="btn tiny danger" hidden>Delete workflow</button>
@@ -381,7 +387,7 @@
           </div>
           <p class="field-hint" id="recipeNote" hidden></p>
           <div id="loraBox">
-            <label>LoRAs <span class="muted">(little add-ons that teach a character or a style)</span></label>
+            <label>LoRAs <span class="muted">(add a character or a style)</span></label>
             <div id="loraRows"></div>
             <div id="loraAddRow" class="pick-row mt-2"><select id="loraAdd" aria-label="Add a LoRA" class="input"><option value="">Add a LoRA…</option></select>
               <button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for LoRAs" aria-label="Check again for LoRAs">Check again</button></div>
@@ -409,9 +415,9 @@
                     <option value="1344x768">Wide · 1344 × 768</option>
                     <option value="768x512">Small landscape · 768 × 512</option>
                   </optgroup>
-                  <optgroup label="Big (Qwen Image only)" id="sizeQwen">
-                    <option value="1536x1536">Big square · 1536 × 1536</option>
-                    <option value="2048x2048">Huge square · 2048 × 2048 (Qwen's native 2K)</option>
+                  <optgroup label="Large (Qwen Image only)" id="sizeQwen">
+                    <option value="1536x1536">Large square · 1536 × 1536</option>
+                    <option value="2048x2048">Largest square · 2048 × 2048</option>
                   </optgroup>
                   <option value="custom">Custom size…</option>
                 </select>
@@ -427,7 +433,7 @@
           <details class="ic-group ic-fine" id="fineTune">
             <summary><span class="ic-title">Fine-tune</span> <span id="fineSummary" class="muted"></span></summary>
             <div id="samplerOpts" class="grid2">
-            <div><label for="steps">Steps <span class="muted">(more = finer, slower)</span></label><input id="steps" class="input" type="number" min="1" max="150" value="30"></div>
+            <div><label for="steps">Steps</label><input id="steps" class="input" type="number" min="1" max="150" value="30"></div>
             <div><label for="cfg">Prompt strength <span class="muted">(CFG)</span></label><input id="cfg" class="input" type="number" step="0.5" min="1" max="30" value="6"></div>
             <div><label for="sampler">Drawing method <span class="muted">(sampler)</span></label><select id="sampler" class="input"></select></div>
             <div><label for="scheduler">Step spacing <span class="muted">(scheduler)</span></label><select id="scheduler" class="input"></select></div>
@@ -438,10 +444,10 @@
               <select id="predMode" class="input" aria-describedby="predHint"><option value="auto">Auto</option><option value="eps">Standard</option><option value="v">V-prediction</option></select></div>
             </div>
             <p class="field-hint flush" id="predHint" hidden></p>
-            <p class="field-hint flush">The defaults are good. The same seed and settings give the same picture again.</p>
+            <p class="field-hint flush">The default settings are recommended. More steps add detail but take longer. The same seed and settings give the same picture.</p>
             <div class="checkline"><label><input id="overrideSize" type="checkbox" checked> Use this size in the workflow</label></div>
           <label class="checkline" ><input id="unloadBeforeImg" type="checkbox" aria-describedby="swapHint" checked> Auto-swap GPU between chat and images</label>
-            <p class="field-hint" id="swapHint">Frees the chat model's memory before drawing, and the image model's before the next chat message. Keep it on with a 16 GB GPU.</p>
+            <p class="field-hint" id="swapHint">Frees the chat model's memory before drawing, and the image model's before the next chat message. Recommended for GPUs with 16 GB or less.</p>
           </details>
         </div>
 
@@ -476,10 +482,10 @@
       <section class="code-left" id="codeLeft" aria-label="Folders and files">
         <div class="side-head">
           <h2>Folders</h2>
-          <button id="cwOpen" class="btn tiny soft" title="Pick a folder">Open folder</button>
+          <button id="cwOpen" class="btn tiny soft" title="Choose a folder">Open folder</button>
         </div>
         <div class="px-3 pb-2 row gap">
-          <input id="cwPath" class="grow small input" placeholder="…or paste a folder path" aria-label="Folder path">
+          <input id="cwPath" class="grow small input" placeholder="Or enter a folder path" aria-label="Folder path">
         </div>
         <div id="cwList"></div>
         <div class="side-head"><h2>Files</h2><button id="cwRefresh" class="btn tiny ghost" title="Refresh the file list" aria-label="Refresh the file list" data-asset="A020">Refresh</button></div>
@@ -536,7 +542,7 @@
             <button type="button" class="btn ghost menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="More session actions" title="More" data-asset="A014">More</button>
             <div class="menu" role="menu" hidden>
               <button id="csRename" role="menuitem">Rename session</button>
-              <button id="cCompact" role="menuitem" title="Older steps become a short summary, so the agent has room to think">Summarize older steps</button>
+              <button id="cCompact" role="menuitem" title="Older steps become a short summary, so the agent has more free memory">Summarize older steps</button>
               <button id="csNote" role="menuitem" title="The goal and your rules, sent with every step and kept when older steps are summarized">Task note</button>
               <hr>
               <button id="csDelete" role="menuitem" class="danger">Delete session…</button>
@@ -548,6 +554,7 @@
         <div id="cTranscript"></div>
         <div id="cComposer">
           <div id="cSlash" hidden></div>
+          <div id="cElsewhere" class="c-elsewhere" hidden><p class="small muted">The agent on your other device is asking</p></div>
           <button id="cWaiting" class="waiting-banner" hidden>The agent is waiting for your approval. Click to show it.</button>
           <div id="cAtts" role="group" aria-label="Attached files"></div>
           <div class="composer-row">
@@ -591,33 +598,33 @@
       <section class="tr-main">
         <div class="side-bar"><button id="trSideToggle" class="btn ghost side-toggle" type="button" aria-controls="trSide" aria-expanded="false" title="Show your LoRA projects, saved LoRAs and engines">Projects</button></div>
         <div id="trEmpty" class="c-empty">
-          <h2><span class="lamp" aria-hidden="true"></span>Teach a model something new</h2>
-          <div>A LoRA is a small add-on file that teaches an image model something new, like a <b>character</b>, an <b>object</b>,
-            a <b>style</b>, an <b>outfit</b> or a <b>pose</b>, from 15–40 example pictures. Lumi walks you through it step by step.</div>
+          <h2><span class="lamp" aria-hidden="true"></span>Train a LoRA</h2>
+          <div>A LoRA is a small add-on that teaches an image model a <b>character</b>, an <b>object</b>,
+            a <b>style</b>, an <b>outfit</b> or a <b>pose</b>, from 15–40 example pictures.</div>
           <div class="c-cta"><button class="btn primary big" id="trStart">Start a new LoRA</button></div>
         </div>
 
         <div id="trWizard" hidden>
           <div class="stepper" id="trSteps">
-            <button data-s="1"><b>1</b> What to teach</button>
+            <button data-s="1"><b>1</b> Subject</button>
             <button data-s="2"><b>2</b> Images</button>
             <button data-s="3"><b>3</b> Captions</button>
             <button data-s="4"><b>4</b> Settings</button>
-            <button data-s="5"><b>5</b> Train &amp; pick</button>
+            <button data-s="5"><b>5</b> Train</button>
           </div>
 
           <!-- step 1 -->
           <div class="tr-step" data-step="1">
-            <h3>What are you teaching?</h3>
+            <h3>What should the LoRA learn?</h3>
             <div class="cards kinds" id="trKind"></div>   <!-- drawn from TEACH in train.js -->
             <div id="trPartBox" class="mt-2 w-narrow" hidden><label for="trPart">Which part?</label><select id="trPart" class="input"></select></div>
             <div class="mt-2 grid2">
               <div><label for="trName">Project name</label><input id="trName" class="input" placeholder="e.g. mochi_cat"></div>
-              <div><label for="trTrigger">Trigger word <span class="muted">(you type it in prompts to switch the LoRA on)</span></label>
+              <div><label for="trTrigger">Trigger word <span class="muted">(turns the LoRA on in a prompt)</span></label>
                 <div class="row gap"><input id="trTrigger" class="grow input" placeholder="e.g. softwatercolor"><button id="trSuggest" class="btn tiny" type="button" title="Suggest a trigger word from the project name">Suggest</button></div></div>
-              <div id="trClassBox"><label for="trClass">What is it, in one or two words? <span class="muted" id="trClassHint">(e.g. "cat", "woman", "red mug")</span></label><input id="trClass" class="input" placeholder="e.g. cat"></div>
+              <div id="trClassBox"><label for="trClass">Subject <span class="muted" id="trClassHint">(e.g. "cat", "woman", "red mug")</span></label><input id="trClass" class="input" placeholder="e.g. cat"></div>
             </div>
-            <h3 class="mt-5">Which image model?</h3>
+            <h3 class="mt-5">Image model</h3>
             <div class="cards" id="trFamily"></div>   <!-- drawn from TRAIN_TYPES in train.js -->
             <div id="trModelBox" class="w-narrow"><label for="trModel" id="trModelLabel">Base checkpoint</label><div class="pick-row"><select id="trModel" class="input"></select><button type="button" class="btn ghost list-refresh" data-svc="comfy" data-asset="A020" title="Check again for model files" aria-label="Check again for model files">Check again</button></div>
               <p class="field-hint" id="trModelHint" hidden></p></div>
@@ -630,17 +637,17 @@
             <div class="tr-tips" id="trTips"></div>
             <div class="my-3 row gap">
               <button id="trAddFiles" class="btn">Add images…</button>
-              <button id="trAddGallery" class="btn">From my gallery…</button>
+              <button id="trAddGallery" class="btn">Add from gallery…</button>
               <input id="trFiles" type="file" accept="image/*,.avif,.heic,.heif" multiple hidden aria-label="Add training images">
               <span id="trCount" class="muted"></span>
-              <button id="trClearAll" class="btn ghost tiny tr-clear" type="button" hidden title="Remove every image from this project, so you can start the picking over">Clear all images…</button>
+              <button id="trClearAll" class="btn ghost tiny tr-clear" type="button" hidden title="Remove every image from this project, so you can start over">Clear all images…</button>
             </div>
-            <div id="trDrop" class="dropzone">Drop your pictures here</div>
+            <div id="trDrop" class="dropzone">Drop images here</div>
             <details id="trReview" class="tr-review">
-              <summary><span data-asset="A033">AI review</span> <span class="muted">(your vision model rates every image on what <i>you</i> care about)</span></summary>
-              <label for="rvFocus">What matters most in this LoRA?</label>
+              <summary><span data-asset="A033">AI review</span> <span class="muted">(a vision model scores every image)</span></summary>
+              <label for="rvFocus">What to look for</label>
               <textarea id="rvFocus" class="input" rows="2" placeholder="e.g. realistic skin texture, visible pores, fine detail, natural sheen"></textarea>
-              <div class="small mt-1 muted">Tip: click Star on 1–2 of your best images to make them <b>references</b>. Every other image is then compared against them too.</div>
+              <div class="small mt-1 muted">Star 1–2 of your best images to use them as <b>references</b> for the review.</div>
               <div class="mt-2 row gap">
                 <label class="inline rv-keep"><span>Keep at least <input id="rvMin" aria-label="Keep at least this many images" class="input" type="number" min="1" max="500"></span>
                   <span>and at most <input id="rvMax" aria-label="Keep at most this many images" class="input" type="number" min="1" max="500"> images</span></label>
@@ -674,13 +681,13 @@
 
           <!-- step 4 -->
           <div class="tr-step" data-step="4" hidden>
-            <h3>How strongly should it learn?</h3>
+            <h3>Training strength</h3>
             <div class="cards five" id="trStrength">
-              <button data-st="very_light"><b>Very light</b><small>A gentle nudge. For mixing with other LoRAs.</small></button>
-              <button data-st="light"><b>Light</b><small>Subtle, flexible. Least risk of copying your images.</small></button>
-              <button data-st="balanced"><b>Balanced</b><small>Recommended starting point.</small></button>
-              <button data-st="strong"><b>Strong</b><small>Learns harder. Pick if Balanced looks too weak.</small></button>
-              <button data-st="very_strong"><b>Very strong</b><small>Maximum effect. Most likely to copy your images.</small></button>
+              <button data-st="very_light"><b>Very light</b><small>Smallest effect. For combining with other LoRAs.</small></button>
+              <button data-st="light"><b>Light</b><small>Subtle and flexible. Low risk of copying your images.</small></button>
+              <button data-st="balanced"><b>Balanced</b><small>Recommended.</small></button>
+              <button data-st="strong"><b>Strong</b><small>Stronger effect. Use if Balanced is too weak.</small></button>
+              <button data-st="very_strong"><b>Very strong</b><small>Largest effect. High risk of copying your images.</small></button>
             </div>
             <div id="trPlan" class="tr-plan"></div>
             <details id="trAdv" class="mt-3"><summary>Advanced settings</summary><div id="trAdvBody" class="grid2"></div></details>
@@ -692,7 +699,7 @@
             <div id="trReady">
               <h3>Ready to train</h3>
               <div id="trSummary" class="tr-plan"></div>
-              <p class="muted">Chat and images wait while the GPU trains. You can close the window: training carries on, and Lumi closes itself when it finishes.</p>
+              <p class="muted">Chat and images are unavailable during training. Training continues if you close the window, and Lumi then closes when it finishes.</p>
               <button id="trGo" class="btn primary big">Start training</button>
             </div>
             <div id="trRun" hidden>
@@ -706,9 +713,9 @@
               <details class="mt-2 sub-fold"><summary>Trainer output</summary><pre id="trLog" class="out tr-log"></pre></details>
             </div>
             <div id="trDone" hidden>
-              <h3>Pick your favourite version</h3>
-              <p class="muted">The trainer saved several versions along the way. Render the same prompt with each one and keep the best.
-                If later versions start copying your training images (same pose, same background), choose an earlier one.</p>
+              <h3>Choose a version</h3>
+              <p class="muted">Training saved several versions. Render the same prompt with each one, then keep the best.
+                If later versions copy your training images, choose an earlier one.</p>
               <div class="grid2">
                 <div><div class="row gap tr-cmp-label"><label for="trCmpPrompt">Test prompt</label><button id="trCmpRandom" class="btn tiny" type="button" data-asset="A027" title="Write a new short random prompt (your trigger word stays first)">Randomise</button></div><textarea id="trCmpPrompt" class="input" rows="2"></textarea></div>
                 <div><label for="trCmpStrength">LoRA strength</label><select id="trCmpStrength" class="input"><option>0.3</option><option>0.4</option><option>0.5</option><option>0.6</option><option>0.7</option><option selected>0.8</option><option>0.9</option><option>1.0</option><option>1.1</option><option>1.2</option><option>1.3</option><option>1.5</option></select>
@@ -716,15 +723,15 @@
               </div>
               <div class="mt-3 row gap tr-cmp-acts">
                 <button id="trCompare" class="btn primary">Render comparison</button>
-                <button id="trJudge" class="btn" data-asset="A033" title="Your vision model scores every rendered version on style match (against your starred references or training images), how well it follows the prompt, copying, and quality">Let AI pick</button>
+                <button id="trJudge" class="btn" data-asset="A033" title="Your vision model scores every rendered version on style match (against your starred references or training images), how well it follows the prompt, copying, and quality">Choose with AI</button>
                 <button id="trAgain" class="btn ghost tr-again" title="Start a fresh run with the current Settings (step 4). This run's versions are kept.">Train again with new settings</button>
               </div>
               <div id="trCmpStatus" class="mt-2 muted tr-status" role="status"></div>
               <div id="trCmpGrid" class="tr-cmp"></div>
               <div id="trJudgeOut" class="tr-plan" hidden></div>
               <div id="trContinue" class="tr-plan" hidden>
-                <b>Too weak even at strength 1.0?</b> Keep training from where it stopped instead of starting over.
-                <div id="trContinueOld" class="mt-2 muted" hidden>This run was trained before Lumi kept the backup that continuing needs, so it can't be continued. Use Train again with a stronger setting instead. Runs from now on can be continued.</div>
+                <b>Still too weak at strength 1.0?</b> Continue training from where it stopped.
+                <div id="trContinueOld" class="mt-2 muted" hidden>This older run has no backup, so it can't be continued. Use Train again with a stronger setting.</div>
                 <div id="trContinueRow" class="mt-2 row gap">
                   <select id="trMoreSteps" aria-label="How many more steps to train" class="w-auto input"></select>
                   <button id="trContinueBtn" class="btn soft">Continue training</button>
@@ -748,7 +755,7 @@
         <div class="set-col">
           <section class="set-card" aria-labelledby="setYouH">
             <h3 id="setYouH">You</h3>
-            <p class="set-hint">How Lumi and your roleplay characters know you. Everything here is optional.</p>
+            <p class="set-hint">Used by Lumi and your roleplay characters. All fields are optional.</p>
             <div class="you-row mt-2">
               <div id="youPic" class="you-pic you-pic-empty"></div>
               <div class="row gap">
@@ -759,19 +766,19 @@
             </div>
             <p class="set-hint mt-1">Shown beside your messages in Chat and Roleplay.</p>
             <div class="mt-3"><label for="youName">Your name</label><input id="youName" class="input" maxlength="40" placeholder="Your name" aria-describedby="hYouName">
-              <p class="set-hint" id="hYouName">Lumi and your characters call you this. In character fields it replaces {{user}}</p></div>
+              <p class="set-hint" id="hYouName">Used in chats and stories. Replaces {{user}} in character fields</p></div>
             <div class="mt-3"><label for="youAbout">About you, for roleplay</label><textarea id="youAbout" class="input" rows="4" maxlength="1500" aria-describedby="hYouAbout"
               placeholder="For example: Sam, a tall baker with flour on their apron. Calm, curious and a little shy around new people."></textarea>
-              <p class="set-hint" id="hYouAbout">How you look and who you are in stories. Every character reads it. Leave it empty to play as yourself</p></div>
+              <p class="set-hint" id="hYouAbout">Your appearance and role in stories, shared with every character</p></div>
           </section>
           <section class="set-card" aria-labelledby="setChatH">
-            <h3 id="setChatH">Chatting</h3>
+            <h3 id="setChatH">Chat</h3>
             <div class="grid2">
               <div><label for="setTemp">Creativity</label><input id="setTemp" class="input" type="number" step="0.05" min="0" max="2" aria-describedby="hTemp">
-                <p class="set-hint" id="hTemp">0.2 careful · 0.7 balanced · 1.0+ playful (temperature)</p></div>
+                <p class="set-hint" id="hTemp">0.2 precise · 0.7 balanced · 1.0+ creative (temperature)</p></div>
               <div><label for="setCtx">Chat memory size</label><input id="setCtx" class="input" type="number" step="1024" min="2048" aria-describedby="hCtx">
-                <p class="set-hint" id="hCtx">In tokens, 8192–65536. Bigger remembers more but uses more graphics memory</p></div>
-              <div><label for="setKeep">Keep the chat model awake for</label><input id="setKeep" class="input" placeholder="10m" aria-describedby="hKeep">
+                <p class="set-hint" id="hCtx">In tokens, 8192–65536. Larger values remember more but use more graphics memory</p></div>
+              <div><label for="setKeep">Keep the chat model loaded for</label><input id="setKeep" class="input" placeholder="10m" aria-describedby="hKeep">
                 <p class="set-hint" id="hKeep">e.g. 5m or 1h; -1 keeps it loaded until you free it</p></div>
               <div><label for="setEnhanceModel">Prompt helper model</label><div class="pick-row"><select id="setEnhanceModel" class="input" aria-describedby="hEnh"></select><button type="button" class="btn ghost list-refresh" data-svc="ollama" data-asset="A020" title="Check again for chat models" aria-label="Check again for chat models">Check again</button></div>
                 <p class="set-hint" id="hEnh">Writes the detailed prompt when you press “Enhance prompt”</p></div>
@@ -788,10 +795,10 @@
           </section>
           <section class="set-card" aria-labelledby="setRpH">
             <h3 id="setRpH">Roleplay</h3>
-            <p class="set-hint">These apply to every character. Each character's own behaviour comes only from its fields. Your name and the lines about you are under You.</p>
+            <p class="set-hint">These settings apply to every character.</p>
             <div class="grid2">
               <div><label for="setRpTemp">Creativity in roleplay</label><input id="setRpTemp" class="input" type="number" step="0.05" min="0" max="2" aria-describedby="hRpTemp">
-                <p class="set-hint" id="hRpTemp">0.7 steady · 0.9 lively · 1.1+ surprising (temperature)</p></div>
+                <p class="set-hint" id="hRpTemp">0.7 consistent · 0.9 varied · 1.1+ unpredictable (temperature)</p></div>
               <div><label for="setRpMax">Longest reply</label><input id="setRpMax" class="input" type="number" step="50" min="0" max="8192" aria-describedby="hRpMax">
                 <p class="set-hint" id="hRpMax">In tokens; 0 = no limit</p></div>
               <div><label for="setRpMem">Memory notes may use</label><input id="setRpMem" class="input" type="number" step="5" min="5" max="40" aria-describedby="hRpMem">
@@ -801,7 +808,7 @@
           </section>
           <section class="set-card" aria-labelledby="setOutH">
             <h3 id="setOutH">Where pictures are saved</h3>
-            <p class="set-hint">Lumi only shows and deletes pictures it saved itself. Other files in this folder are never loaded or touched. A new folder applies right away: it doesn't need Save settings.</p>
+            <p class="set-hint">Lumi only shows and deletes pictures it saved. Other files in this folder are not changed. A new folder is saved immediately.</p>
             <div class="mt-2 row gap">
               <input id="outDir" aria-label="Image output folder" class="grow input" placeholder="C:\Users\you\Pictures\AI">
               <button id="saveOutDir" class="btn">Use this folder</button>
@@ -811,6 +818,7 @@
           </section>
         </div>
         <div class="set-col">
+          <section class="set-card" id="phoneCard" aria-labelledby="setPhoneH" hidden></section>   <!-- drawn by remote.js -->
           <section class="set-card" aria-labelledby="setPromptsH">
             <h3 id="setPromptsH">Chat modes</h3>
             <p class="set-hint">The instructions Lumi follows in each mode. Open one to change it.</p>
@@ -821,22 +829,28 @@
           </section>
           <section class="set-card" aria-labelledby="setWfH">
             <h3 id="setWfH">Your own ComfyUI workflows</h3>
-            <p class="set-hint">In ComfyUI, build a workflow that works (e.g. Flux or Qwen-Image), then use
-              <b>Workflow, then Export (API)</b> and import that file on the Images tab (Recipe, then Import). Put <code>{{prompt}}</code> and
-              <code>{{negative}}</code> where your prompt should go, or leave them out and Lumi fills the text boxes for you.
-              Seeds are randomized and sizes applied to any empty-image node.</p>
+            <p class="set-hint">In ComfyUI, open a working workflow, use
+              <b>Workflow, then Export (API)</b>, and import that file on the Images tab (Workflow, then Import). Put <code>{{prompt}}</code> and
+              <code>{{negative}}</code> where your prompts should go, or leave them out and Lumi fills in the text boxes.</p>
+          </section>
+          <section class="set-card" id="modelsCard" aria-labelledby="setModelsH">
+            <h3 id="setModelsH">Models</h3>
+            <p class="set-hint">Download or import chat and image models, and install Ollama or ComfyUI.</p>
+            <div class="row gap mt-2 get-wrap"><button type="button" class="btn" data-get="guide">Open model guide</button>
+              <button type="button" class="btn ghost" data-get="folder" data-name="chat">Open chat model folder</button>
+              <button type="button" class="btn ghost" data-get="folder" data-name="checkpoints">Open image model folder</button></div>
           </section>
           <section class="set-card" aria-labelledby="setSetupH">
             <h3 id="setSetupH">Setup</h3>
-            <p class="set-hint">Checks Ollama and ComfyUI again, helps you get a chat model and sets your name.</p>
-            <div class="mt-2"><button type="button" id="rerunSetup" class="btn">Run the setup again</button></div>
+            <p class="set-hint">Checks Ollama and ComfyUI, and sets your name and chat model.</p>
+            <div class="mt-2"><button type="button" id="rerunSetup" class="btn">Run setup again</button></div>
           </section>
         </div>
       </div>
       <div class="row gap save-bar">
         <button id="saveSettings" class="btn primary" disabled>Save settings</button>
         <button id="discardSettings" class="btn ghost" disabled>Discard changes</button>
-        <button id="resetSettings" class="btn ghost" title="Chatting, long chats and chat modes go back to how Lumi came. The picture folder stays.">Reset chat settings…</button>
+        <button id="resetSettings" class="btn ghost" title="Resets Chat, Long chats and Chat modes to their defaults. The picture folder stays.">Reset chat settings…</button>
         <span id="settingsSaved" class="muted" role="status"></span>
       </div>
     </div>
@@ -864,8 +878,12 @@
 </div>
 <script src="app.js"></script>
 <script src="code.js"></script>
+<script src="similar.js"></script>
 <script src="train.js"></script>
 <script src="rp.js"></script>
+<script src="models.js"></script>
 <script src="setup.js"></script>
+<script src="live.js"></script>
+<script src="remote.js"></script>
 </body>
 </html>

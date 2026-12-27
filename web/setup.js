@@ -1,17 +1,12 @@
 /* Lumi, first-run setup: a short guide shown the first time Lumi opens, and again from Settings, Setup.
-   Four steps: your name, a chat model (Ollama), pictures (ComfyUI, and how to fix it when nothing can check pictures), and where things are.
+   Five steps: your name, a chat model (Ollama), pictures (ComfyUI, and how to fix it when nothing can check pictures), an optional
+   step that opens the model guide, and an overview of the tabs. models.js (window.getModels) does the installing and downloading.
    Uses helpers from app.js: $, esc, api, LS, settings, models, visionModels, modelOption, svcState, refreshStatus,
    startService, fillModelSelects, fillSettingsForm, toast, comfy. */
 'use strict';
 (() => {
 
-// Starter models from the Ollama library, smallest first. Sizes are the download.
-const STARTERS = [
-  { name: 'gemma3:4b', size: 'about 3 GB', note: 'Small and quick, and it can see pictures. A good first model for most PCs.' },
-  { name: 'gemma3:12b', size: 'about 8 GB', note: 'Writes better and can see pictures. Needs a graphics card with 12 GB or more.' },
-  { name: 'qwen3:8b', size: 'about 5 GB', note: 'Good at code and step-by-step answers. Can’t see pictures.' },
-];
-const TITLES = ['Welcome to Lumi', 'A chat model', 'Pictures (optional)', 'Where things are'];
+const TITLES = ['Welcome to Lumi', 'Chat model', 'Image model (optional)', 'More models (optional)', 'Overview'];
 let step = 0, back = null, pick = '', checker = null, svcInfo = {};
 // /api/config says Lumi checks pictures, and /api/safety says which checker it uses; without that, setup doesn't ask.
 let allAges = false;
@@ -25,6 +20,7 @@ function open() {
   back.innerHTML = `<div class="dlg setup" role="dialog" aria-modal="true" aria-labelledby="setupT">
     <p class="setup-step muted small" id="setupStep"></p>
     <h2 class="dlg-title" id="setupT"></h2>
+    <div class="get-jobs" data-get-jobs hidden></div>
     <div class="setup-body" id="setupBody"></div>
     <div class="dlg-btns setup-btns">
       <button type="button" class="btn ghost" data-su="skip">Skip setup</button>
@@ -36,7 +32,7 @@ function open() {
   back.addEventListener('click', onClick);
   back.addEventListener('keydown', onKey);
   back.addEventListener('change', e => { if (e.target.id === 'setupModel') pick = e.target.value; });
-  render(true);
+  render(true); getModels.drawJobs();
 }
 function close() {
   if (!back) return;
@@ -63,49 +59,45 @@ async function render(focus = false) {
     if (!back || step !== s) return;
     body.innerHTML = picturesHtml();
   }
+  else if (s === 3) body.innerHTML = bonusHtml();
   else body.innerHTML = doneHtml();
   if (!back) return;
   if (focus) ($('#setupName', back) || $('[data-su="next"]', back)).focus();
+  else if (document.activeElement === document.body) $('[data-su="next"]', back).focus();   // the button that was pressed is gone
 }
-const services = () => api('/api/services').catch(() => ({}));
+const services = async () => { await getModels.load().catch(() => {}); return api('/api/services').catch(() => ({})); };   // load() also looks for new installs
 
 // ---- steps
 function welcomeHtml() {
-  return `<p>Lumi runs AI on your own PC: chat, roleplay with characters, pictures, a coding helper and LoRA training.
-      What you write and make stays on this computer.</p>
-    <label for="setupName" class="mt-3 setup-label">What should Lumi call you?</label>
+  return `<p>Lumi runs AI on this PC for chat, roleplay, images, coding and LoRA training.
+      What you write and make stays on this PC.</p>
+    <label for="setupName" class="mt-3 setup-label">Your name (optional)</label>
     <input id="setupName" class="input" maxlength="40" value="${esc(settings.you.name)}" placeholder="Your name" aria-describedby="setupNameHint">
-    <p class="set-hint" id="setupNameHint">Optional. You can add a picture and a few lines about yourself later in Settings, under You.</p>`;
+    <p class="set-hint" id="setupNameHint">You can add a picture and more details later in Settings, under You.</p>`;
 }
 function status(kind, text) {   // a lamp and one line: kind = '' (off), 'working', 'done' or 'bad'
   return `<p class="setup-status"><span class="lamp ${kind}" aria-hidden="true"></span><span>${text}</span></p>`;
 }
 function chatHtml() {
   const st = svcState.ollama, info = svcInfo.ollama || {};
-  let html = '<p>Chat, Roleplay and Code need a chat model, run by Ollama (free).</p>';
+  let html = '<p>Chat, Roleplay and Code need a chat model. Ollama, a free program, runs it.</p>';
   if (st === 'online' && models.length) {
     const seeing = models.filter(m => visionModels.has(m)).length;
     if (!models.includes(pick)) pick = models.includes(LS.get('chatModel', '')) ? LS.get('chatModel', '') : models.find(m => visionModels.has(m)) || models[0];
     html += status('done', `Ollama is running with ${models.length} ${models.length === 1 ? 'model' : 'models'}${seeing ? `, ${seeing} of them can see pictures` : ''}.`)
-      + `<label for="setupModel" class="mt-3 setup-label">Start new chats with</label>
+      + `<label for="setupModel" class="mt-3 setup-label">Default chat model</label>
         <select id="setupModel" class="input">${models.map(modelOption).join('')}</select>
-        <p class="set-hint">You can change the model in any chat, at the top.</p>`;
+        <p class="set-hint">You can change the model at the top of any chat.</p>`;
   } else if (st === 'online') {
-    html += status('', 'Ollama is running, but it has no models yet.')
-      + `<p class="mt-2">Open PowerShell or Command Prompt and run one of these. The download shows its progress there;
-          press Check again when it finishes.</p>
-        <ul class="setup-models">${STARTERS.map(s => `<li><div class="row gap"><code>ollama pull ${esc(s.name)}</code>
-          <button type="button" class="btn tiny" data-copy="ollama pull ${esc(s.name)}">Copy</button></div>
-          <p class="set-hint">${esc(s.size)}. ${esc(s.note)}</p></li>`).join('')}</ul>
-        <p class="set-hint">More models: <a href="https://ollama.com/library" target="_blank" rel="noopener">ollama.com/library</a></p>`;
+    html += status('', 'Ollama is running. No models are installed.')
+      + `<p class="mt-2">Choose a model to download. You can continue the setup while it downloads.</p>${getModels.startersHtml()}`;
   } else if (st === 'unknown') {
     html += status('working', 'Checking Ollama…');
   } else if (st === 'starting' || info.state === 'starting') {
     html += status('working', 'Ollama is starting. This takes a few seconds.');
   } else if (info.state === 'missing') {
     html += status('bad', 'Ollama isn’t installed on this PC.')
-      + `<p class="mt-2">Download it from <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a>,
-          install it, then press Check again.</p>`;
+      + getModels.installHtml('ollama');
   } else {
     html += status('bad', 'Ollama is installed but not running.')
       + '<div class="mt-2"><button type="button" class="btn" data-su="start-ollama">Start Ollama</button></div>';
@@ -114,19 +106,18 @@ function chatHtml() {
 }
 function picturesHtml() {
   const st = svcState.comfy, info = svcInfo.comfy || {};
-  let html = '<p>The Images tab and character portraits need ComfyUI (free). Chat, Roleplay and Code work without it.</p>';
+  let html = '<p>The Images tab and character portraits need ComfyUI, a free program. Chat, Roleplay and Code work without it.</p>';
   if (st === 'online') {
     const n = (comfy.ckpts?.length || 0) + [...($('#qUnet')?.options || [])].filter(o => o.value).length;
-    html += status('done', n ? `ComfyUI is running with ${n} image ${n === 1 ? 'model' : 'models'}. Nothing to choose here: Lumi starts with ${n === 1 ? 'it' : 'one of them'}, and you can switch on the Images tab, under Look.`
-      : 'ComfyUI is running, but it has no image models yet. Download one in ComfyUI (Templates, or its model manager), then come back.');
+    html += status('done', n ? `ComfyUI is running with ${n} image ${n === 1 ? 'model' : 'models'}. You can change the model on the Images tab, under Model.`
+      : 'ComfyUI is running. No image models are installed. Choose one to download.') + (n ? '' : getModels.picturesHtml());
   } else if (st === 'unknown') {
     html += status('working', 'Checking ComfyUI…');
   } else if (st === 'starting' || info.state === 'starting') {
     html += status('working', 'ComfyUI is starting. This can take up to a minute.');
   } else if (info.state === 'missing') {
-    html += status('', 'ComfyUI isn’t installed, or isn’t where Lumi looks.')
-      + `<p class="mt-2">Get ComfyUI Desktop from <a href="https://www.comfy.org/download" target="_blank" rel="noopener">comfy.org/download</a>,
-          install it and download an image model in it. Then restart Lumi, or start ComfyUI yourself and press Check again.</p>`;
+    html += status('', 'ComfyUI wasn’t found on this PC.')
+      + getModels.installHtml('comfy');
   } else {
     html += status('bad', 'ComfyUI is installed but not running.')
       + '<div class="mt-2"><button type="button" class="btn" data-su="start-comfy">Start ComfyUI</button></div>';
@@ -134,23 +125,32 @@ function picturesHtml() {
   if (!allAges) return html + '<div class="mt-3"><button type="button" class="btn ghost" data-su="check">Check again</button></div>';
   // Only when it stops pictures from showing: nothing to say while a checker works.
   if (!checker?.nudenet && !checker?.vision_model) html += '<h3 class="setup-sub">Showing pictures</h3>'
-    + status('bad', 'Pictures stay hidden until Lumi can look at them first.')
+    + status('bad', 'Pictures stay hidden until Lumi can check them.')
     + `<p class="mt-2">Run this in PowerShell or Command Prompt, then restart Lumi:</p>
       <div class="row gap"><code>pip install nudenet</code><button type="button" class="btn tiny" data-copy="pip install nudenet">Copy</button></div>
-      <p class="set-hint">Or install a chat model that can see pictures, like gemma3.</p>`;
+      <p class="set-hint">Or install a chat model that can see pictures, such as gemma3.</p>`;
   return html + '<div class="mt-3"><button type="button" class="btn ghost" data-su="check">Check again</button></div>';
+}
+function bonusHtml() {
+  return `<p>The model guide helps you find, add and compare models.</p>
+    <dl class="setup-tour mt-3"><dt>Download</dt><dd>Search Hugging Face and see which sizes run on this PC.</dd>
+      <dt>Import</dt><dd>Add models you already have.</dd>
+      <dt>Compare</dt><dd>Learn what the terms in model names mean.</dd></dl>
+    <div class="row gap mt-3 get-wrap"><button type="button" class="btn" data-get="guide" data-tab="chat">Open model guide</button>
+      <button type="button" class="btn ghost" data-get="guide" data-tab="own">Import models</button></div>
+    <p class="set-hint mt-3">You can open the guide later in Settings, under Models.</p>`;
 }
 function doneHtml() {
   const rows = [
-    ['Chat', 'Talk with any of your models. Type /img and an idea to make a picture.'],
-    ['Roleplay', 'Chat with Lumi, or make your own characters.'],
-    ['Images', 'Make pictures and edit them.'],
-    ['Code', 'Open a folder and let a model work in it. It asks before it changes anything.'],
-    ['LoRA', 'Teach an image model a character, an object or a style.'],
-    ['Settings', 'Your name, your picture and what characters know about you, under You.'],
+    ['Chat', 'Chat with your models. Type /img and a description to make a picture.'],
+    ['Roleplay', 'Chat with Lumi or with characters you create.'],
+    ['Images', 'Create and edit pictures.'],
+    ['Code', 'Work on files in a folder with a coding agent. It asks before making changes.'],
+    ['LoRA', 'Train an image model on a character, an object or a style.'],
+    ['Settings', 'Your profile, chat options, phone access and models.'],
   ];
   return `<dl class="setup-tour">${rows.map(([t, d]) => `<dt>${t}</dt><dd>${d}</dd>`).join('')}</dl>
-    <p class="set-hint mt-2">Run this setup again any time from Settings, under Setup.</p>`;
+    <p class="set-hint mt-2">You can run this setup again in Settings, under Setup.</p>`;
 }
 
 // ---- actions
@@ -167,13 +167,14 @@ function keep() {   // store what this step asked for before leaving it
 async function onClick(e) {
   if (e.target === back) return;
   const b = e.target.closest('button'); if (!b) return;
+  if (getModels.press(b)) return;
   if (b.dataset.copy) {
     try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); }
     catch { toast('Couldn’t copy. Select the text and press Ctrl+C.', { kind: 'warn' }); }
     return;
   }
   const a = b.dataset.su; if (!a) return;
-  if (a === 'skip') { keep(); close(); toast('You can run the setup any time from Settings, under Setup.'); return; }
+  if (a === 'skip') { keep(); close(); toast('You can run the setup again in Settings, under Setup.'); return; }
   if (a === 'back') { keep(); step--; return render(true); }
   if (a === 'next') { keep(); if (step === TITLES.length - 1) return close(); step++; return render(true); }
   if (a === 'check') { b.disabled = true; b.textContent = 'Checking…'; await refreshStatus(true); return render(); }
@@ -184,7 +185,7 @@ async function onClick(e) {
   }
 }
 function onKey(e) {
-  if (e.key === 'Escape') { e.preventDefault(); keep(); close(); toast('You can run the setup any time from Settings, under Setup.'); return; }
+  if (e.key === 'Escape') { e.preventDefault(); keep(); close(); toast('You can run the setup again in Settings, under Setup.'); return; }
   if (e.key === 'Enter' && e.target.id === 'setupName') { e.preventDefault(); $('[data-su="next"]', back).click(); return; }
   if (e.key === 'Tab') {   // keep focus inside the dialog
     const items = [...back.querySelectorAll('button:not([hidden]), input, select, a[href]')].filter(x => !x.disabled);
@@ -194,8 +195,9 @@ function onKey(e) {
   }
 }
 // The model and service lines follow what Lumi learns in the background (a model finished downloading, a service came up).
-window.setupStatusChanged = () => { if (back && (step === 1 || step === 2) && !back.contains(document.activeElement?.closest('select'))) render(); };
+const redraw = () => { if (back && (step === 1 || step === 2) && !back.contains(document.activeElement?.closest('select'))) render(); };
+window.setupStatusChanged = redraw; getModels.changed(redraw);
 
 $('#rerunSetup').onclick = open;
-if (!settings.setupDone) setTimeout(open, 400);
+if (!settings.setupDone && !REMOTE) setTimeout(open, 400);   // it sets up the PC, so not on a phone
 })();

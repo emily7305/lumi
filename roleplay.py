@@ -19,6 +19,9 @@ import re
 import shutil
 import threading
 import time
+import uuid
+
+import sync
 
 ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 IMG = re.compile(r"^[A-Za-z0-9_-]{1,80}\.(png|jpg|jpeg|webp)$")
@@ -205,7 +208,24 @@ def delete_persona(pid):
 
 
 # ---- chats
-def save_chat(c):
+def edit_chat(cid, change):
+    """The server's own change to a saved chat (a reply finished after the page was gone)."""
+    with _lock:
+        path = _p("chats", _check(cid, "chat") + ".json")
+        c = _read(path)
+        if not c or change(c) is False:
+            return False
+        c["rev"] = int(c.get("rev") or 0) + 1
+        _write(path, c)
+        idx = _index()
+        idx["chats"][cid] = _header(c)
+        _write(_p("index.json"), idx)
+        return True
+
+
+def save_chat(c, stale_ok=True, device="another device"):
+    """stale_ok=False: someone else saved this chat since the page read it (rev is older). The two versions are
+    merged when one only added to the other, else this one is kept as a second chat."""
     if not isinstance(c, dict):
         raise RPError("no chat")
     cid = _check(c.get("id"), "chat")
@@ -213,6 +233,19 @@ def save_chat(c):
     with _lock:
         path = _p("chats", cid + ".json")
         old = _read(path, {}) or {}
+        extra = {}
+        again = c.pop("again", False)   # a new version of the last reply is being written
+        if old and not again:
+            sync.keep_finished(old, c)
+        if old and not stale_ok and int(old.get("rev") or 0) > int(c.get("rev") or 0):
+            both = sync.merge_chat(old, c)
+            if both is not None:
+                c = extra["merged"] = both
+            else:
+                cid = uuid.uuid4().hex[:16]
+                c = {**c, "id": cid, "title": sync.copy_title(c.get("title"), device)}
+                extra["copied"] = {"id": cid, "title": c["title"]}
+                path, old = _p("chats", cid + ".json"), {}
         c["created"] = old.get("created") or c.get("created") or _now()
         c["updated"] = c.get("updated") or _now()
         c["rev"] = int(old.get("rev") or 0) + 1
@@ -221,7 +254,7 @@ def save_chat(c):
         idx["chats"][cid] = _header(c)
         idx["tombstones"].pop(cid, None)
         _write(_p("index.json"), idx)
-        return {"rev": c["rev"], "header": idx["chats"][cid]}
+        return {"rev": c["rev"], "header": idx["chats"][cid], **extra}
 
 
 def delete_chat(cid):

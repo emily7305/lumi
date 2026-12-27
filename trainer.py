@@ -365,7 +365,8 @@ def save_dataset_meta(name, meta):
     cur = _ds_meta(name)
     cur.update({k: v for k, v in meta.items() if k in ("kind", "trigger", "classword", "family", "notes", "model",
                                                         "clip", "vae", "strength", "overrides", "step",
-                                                        "review", "focus", "keepMin", "keepMax", "refs", "part")})
+                                                        "review", "focus", "keepMin", "keepMax", "refs", "part",
+                                                        "simKeep", "simBest")})
     cur.setdefault("created", time.time())
     with open(os.path.join(d, "dataset.json"), "w", encoding="utf-8") as f:
         json.dump(cur, f, indent=1)
