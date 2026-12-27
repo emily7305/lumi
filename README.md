@@ -4,7 +4,11 @@ A local AI app for Windows. Chat with AI models, roleplay with characters, gener
 helper work on your files, and train your own image styles (LoRAs). The models run on your own PC. Lumi needs no account,
 and your chats and pictures aren't uploaded anywhere. It goes online only to search for and download models or tools.
 
-Lumi won't write or draw anything sexual, gory, hateful, or dangerous, and that filter can't be turned off.
+You can also [use Lumi from your phone](#use-lumi-from-your-phone) while your PC does the work.
+
+Lumi is made for all ages. It checks what you write, what the models answer and the pictures they make, and holds back
+anything sexual, gory, hateful or dangerous that it finds. The checks can't be turned off, but no check catches
+everything.
 
 ## Disclaimer
 
@@ -31,38 +35,16 @@ NudeNet handles fast local image checks, and Pillow generates gallery thumbnails
 
 ### Image models
 
-Lumi doesn't come with any image models. It uses whatever you've put in ComfyUI's `models` folder, which lives inside
-the folder you chose when installing ComfyUI Desktop (`Documents\ComfyUI` unless you changed it).
+Lumi doesn't come with any image models. The easiest way to get one is **Settings**, **Models**, **Open model guide**.
+It downloads a first image model, explains how to pick others, and has buttons that open the right folders.
 
-The easiest way to start is **Settings**, **Models**, **Open model guide**. It downloads a first image model, explains
-how to pick others on Hugging Face, and has buttons that open the right folders.
-
-Drop each file into the right place:
-
-- **SDXL, Illustrious, Pony, NoobAI, SD 1.5, SD 3.5 Medium and Lumina 2 / Neta Lumina models** go in
-  `models\checkpoints`. Each one is a single `.safetensors` file. An SD 3.5 file without its own text encoders also
-  needs `clip_g`, `clip_l` and a `t5xxl` file in `models\text_encoders`. Lumi adds the instruction Lumina 2 expects
-  at the start of your prompt.
-  Pony and NoobAI have their own workflows on the Images tab, which add each model's quality tags to your prompt. NoobAI
-  comes in a standard and a v-prediction version: Lumi reads which one from the file, or you can set it under
-  Fine-tune.
-- **LoRAs** go in `models\loras`.
-- **Qwen Image** needs three files: the model in `models\diffusion_models`, the text encoder in
-  `models\text_encoders`, and the VAE in `models\vae`.
-- **FLUX.1 dev, FLUX.1 schnell and FLUX.1 Kontext** each need the model in `models\diffusion_models`, plus two text
-  encoders in `models\text_encoders` (`clip_l` and a `t5xxl` file) and the FLUX VAE (`ae.safetensors`) in `models\vae`.
-  The three share the text encoders and VAE. Kontext changes a picture you give it, so it also shows up under **Edit**.
-- **Chroma** needs the model in `models\diffusion_models`, a `t5xxl` text encoder and the FLUX VAE.
-- **Z-Image and Z-Image Turbo** each need the model in `models\diffusion_models`, the `qwen_3_4b` text encoder and
-  the FLUX VAE (`ae.safetensors`).
-
-Restart ComfyUI once you've added them, and they'll show up in the Images tab. Any LoRA you train in Lumi lands in
-`loras` on its own.
+Lumi works with SDXL, Illustrious, Pony, NoobAI, SD 1.5, SD 3.5 Medium, Lumina 2, FLUX.1, Chroma, Z-Image and Qwen
+Image. [Models and trainers](docs/models.md) lists the files each one needs and where they go.
 
 ## Install
 
-1. Click **Code**, then **Download ZIP** at the top of this page.
-2. Unzip it to a folder you'll keep, such as `Documents\Lumi`.
+1. Download `Lumi.zip` from the [latest release](https://github.com/emily7305/lumi/releases/latest).
+2. Right-click it, choose **Extract All**, and unzip it to a folder you'll keep, such as `Documents\Lumi`.
 3. Double-click `Lumi.exe` in that folder.
 
 The first time you open it, Windows may show a "Windows protected your PC" warning. Click **More info**, then **Run
@@ -101,6 +83,17 @@ You can rerun this anytime from **Settings**, **Run the setup again**.
   ComfyUI's folders, which open from here too.
 
 Lumi starts Ollama and ComfyUI automatically when it opens and stops them when it quits.
+
+### Updating
+
+Your chats, characters, pictures, settings and training aren't part of the download, so an update doesn't replace them.
+
+1. Quit Lumi.
+2. Copy your whole Lumi folder somewhere safe, in case you want to go back.
+3. Download the new `Lumi.zip` from the [latest release](https://github.com/emily7305/lumi/releases/latest) and unzip it.
+4. Open the unzipped folder, select everything in it and copy it into your Lumi folder. Choose **Replace the files in
+   the destination** when Windows asks.
+5. Start Lumi.
 
 ### Quitting
 
@@ -158,7 +151,8 @@ A coding helper that works on a folder you pick.
 
 1. Click **Open folder** and choose your project.
 2. Ask for what you need, for example "add a dark mode button" or "why does this crash".
-3. Lumi reads and edits files and runs commands, staying strictly inside the folders you opened.
+3. Lumi reads and edits files in the folders you opened, and runs commands there. A command that reaches outside them
+   always asks you first.
 
 By default, it asks before every edit or command (you can change this under **Session settings**). Risky commands like
 deleting files or pushing code always wait for your confirmation. Every edit shows up in the **Changes** panel and can
@@ -179,29 +173,8 @@ Train an image model on a character, style, object, outfit, hairstyle, pose, exp
 4. Pick **Light**, **Balanced**, or **Strong** (Lumi estimates how long it will take).
 5. Train, then pick the checkpoint you like best. It gets added to ComfyUI and shows up on the Images tab.
 
-The trainers aren't bundled with Lumi. Install the one you need once:
-
-- **SDXL:** Download [OneTrainer](https://github.com/Nerogar/OneTrainer) into `tools\OneTrainer` inside the Lumi folder
-  and run its `install.bat`. Train once in OneTrainer itself with an SDXL model so Lumi has baseline settings to work
-  from. Pony, NoobAI, SD 1.5, SD 3.5 Medium, FLUX.1, Chroma and Z-Image use the same install and start from
-  OneTrainer's own LoRA presets instead.
-- **FLUX.1, Chroma and Z-Image:** These train on the model file you already have in ComfyUI. The first run also
-  downloads that model's text encoders and VAE from Hugging Face (about 8 to 10 GB), and Lumi asks before it starts.
-  Z-Image trains on the base Z-Image file, and the LoRAs also load into Turbo. FLUX.1 trains on the
-  dev file only, and the LoRAs also work with schnell. For FLUX.1 dev, log in to Hugging Face, accept the licence on
-  the FLUX.1-dev page, and paste your Hugging Face token into the **Hugging Face Token** box on OneTrainer's model tab
-  once (OneTrainer keeps it in its `secrets.json`, and Lumi's runs use it too). ComfyUI's "scaled fp8" model files
-  can't be used for training: Lumi says so in step 1. Kontext can't be trained, but downloaded Kontext LoRAs work.
-- **SD 3.5 Medium:** The usual `sd3.5_medium.safetensors` has no text encoders of its own, so the trainer downloads the
-  official SD 3.5 Medium model from Hugging Face once (about 16 GB) and trains on that. The LoRAs work with your ComfyUI
-  file. A file with full-size text encoders built in is trained on directly. Files with reduced-size ones can't be used.
-  Accept the licences on the stable-diffusion-3.5-medium and stable-diffusion-3-medium-diffusers pages first, and add
-  your token to OneTrainer as above.
-- **Qwen Image:** Download [ai-toolkit](https://github.com/ostris/ai-toolkit) into `tools\ai-toolkit` inside the Lumi
-  folder and follow its Windows install steps.
-
-If training fails right away with a missing-file error, your antivirus may have quarantined something. Add the `tools`
-folder to your antivirus exclusions and reinstall the trainer.
+The trainers aren't bundled with Lumi. You install the one you need once: OneTrainer for most models, or ai-toolkit for
+Qwen Image. [Models and trainers](docs/models.md#lora-trainers) has the steps.
 
 ### Settings
 
@@ -240,6 +213,8 @@ pick **Away from home** on the card and follow the steps. Don't open a port on y
 - Replies and pictures finish on the PC even if the phone loses its connection. The coding agent pauses if the phone
   that started it goes to sleep, so start long jobs on the PC.
 - If you change the same chat on both devices at once, Lumi keeps both versions.
+
+<img src="screenshots/phone.png" alt="Lumi on a phone: a chat, and the gallery" width="560">
 
 ## Troubleshooting
 
